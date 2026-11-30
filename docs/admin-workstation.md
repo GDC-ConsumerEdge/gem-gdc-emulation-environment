@@ -149,10 +149,9 @@ system depend on them:
 - It generates an RSA keypair at `/home/gem/.ssh/id_rsa` (or restores it from
   Secret Manager when rebuilding the VM), authorizes it for inbound SSH as
   `gem`, and publishes the public half to instance metadata as
-  `workstation_pubkey`. `terraform/cluster` and `terraform/edge-router` read
-  that metadata to authorize the `gem` user on cluster nodes and the edge
-  router, so the admin workstation must be configured before any cluster is
-  built.
+  `workstation_pubkey`. `terraform/cluster` reads that metadata to authorize the
+  `gem` user on cluster nodes and each cluster's `<cluster>-router` VM, so the
+  admin workstation must be configured before any cluster is built.
 - It creates an Anthos service account key at `/home/gem/bm-gcr.json` and
   exports `GOOGLE_APPLICATION_CREDENTIALS` in `~/.bashrc`. `bmctl` needs this to
   pull images.
@@ -185,19 +184,23 @@ exactly one binary.
 
 ## Networking role
 
-The admin workstation joins every cluster's VXLAN overlay network so it can
-reach the nodes that `bmctl` is installing. It sits at `10.10.0.2` on the
-underlay and takes host octet `100` on every overlay network.
+The admin workstation joins each cluster's primary VXLAN overlay network so it
+can reach the nodes that `bmctl` is installing. It sits at `10.10.0.2` on the
+underlay and takes host octet `100` on every primary overlay network. It does
+not attach to secondary VLAN overlays, because cluster management runs over the
+primary overlay and secondary overlays belong to cluster nodes and
+`<cluster>-router`.
 
 | Property                  | Value                                            |
 | :------------------------ | :----------------------------------------------- |
 | Primary overlay interface | `vx-<cluster6>-<vni4>` at `10.200.<hash>.100/24` |
-| Secondary interfaces      | `sec-<cluster6>-<vlan_id>` at `<subnet>.100/24`  |
 | MTU                       | 1410 on every overlay interface                  |
 
-Cluster nodes use plain `vxlan0` and `gdcenet0.<vlan_id>` so that unmodified GDC
-`Network` resources and MetalLB discover them. Shared hosts like this one need
-cluster-scoped names, because they attach to every cluster at once.
+Cluster nodes and `<cluster>-router` use plain `vxlan0` and `gdcenet0.<vlan_id>`
+so that unmodified GDC `Network` resources and MetalLB discover them. Because
+the admin workstation attaches to every cluster's primary overlay at once, its
+`vx-*` interface names are cluster-scoped and truncated to fit the 15-character
+Linux limit.
 
 The overlay configuration is mirrored to
 `gs://gem-${PROJECT_ID}-overlay-sync/gem_admin_ws/` when the `vxlan` role runs,
@@ -220,12 +223,13 @@ It holds two credentials worth protecting:
 - `/home/gem/bm-gcr.json` is a downloaded service account key used by `bmctl` to
   pull images and register fleet memberships.
 - `/home/gem/.ssh/id_rsa` is the admin workstation's SSH private key, which is
-  authorized on the workstation itself, the edge router, and every cluster node,
-  and, when Cloud Build is configured, stored in Secret Manager. Anyone with
-  shell access as `gem` has cluster-admin on every GEM cluster in the project.
+  authorized on the workstation itself, every cluster node, and every cluster
+  router, and, when Cloud Build is configured, stored in Secret Manager. Anyone
+  with shell access as `gem` has cluster-admin on every GEM cluster in the
+  project.
 
 Read access to the Secret Manager secret therefore grants SSH access to the
-workstation, the edge router, and every cluster node.
+workstation, cluster routers, and cluster nodes.
 
 The VM runs as the project's default Compute Engine service account with the
 `cloud-platform` scope. Shell access therefore carries whatever project-wide API
@@ -279,7 +283,7 @@ networkctl status vx-<cluster6>-<vni4>
 
 If a peer's underlay IP changed, the forwarding database entries baked into the
 `.network` files are stale. The admin workstation's own IP is static, so this is
-usually triggered by a rebuilt edge router or a recreated node:
+usually triggered by a recreated cluster router or node:
 
 ```bash
 cd ansible
@@ -341,10 +345,10 @@ relies on it.
 
 If Cloud Build is configured, `admin-workstation.yaml` automatically restores
 `/home/gem/.ssh/id_rsa` from the `gem-cluster-builder-ssh-key` secret before
-generating a keypair, preserving SSH access to existing cluster nodes and the
-edge router. If Cloud Build is not configured, no off-host copy of the key
-exists, so the playbook generates a new keypair; re-run `edge-router.yaml` and
-re-apply `terraform/cluster` for each existing cluster to authorize the new key.
+generating a keypair, preserving SSH access to existing cluster nodes and
+cluster routers. If Cloud Build is not configured, no off-host copy of the key
+exists, so the playbook generates a new keypair; re-apply `terraform/cluster`
+for each existing cluster to authorize the new key.
 
 Cluster kubeconfigs are not recoverable this way. Use Connect Gateway for
 clusters that already exist.
@@ -363,7 +367,7 @@ Worth knowing when you are debugging on the box:
 | `/usr/local/sbin/bmctl-<version>`, `/usr/local/sbin/bmctl`   | Versioned binaries and active symlink            |
 | `/usr/local/bin/gem-network-operator`                        | The operator binary, shared by every cluster     |
 | `/usr/local/sbin/gem-cron-overlay-sync.sh`                   | Overlay synchronizer                             |
-| `/etc/systemd/network/10-{vx,sec}-*.{netdev,network}`        | Overlay interface definitions                    |
+| `/etc/systemd/network/10-vx-*.{netdev,network}`              | Primary overlay interface definitions            |
 | `/etc/systemd/system/gem-network-operator-<cluster>.service` | Per-cluster operator                             |
 | `/etc/systemd/system/vxlan-tcpmss-<cluster>.service`         | Per-cluster MSS clamping                         |
 | `/etc/docker/daemon.json`                                    | Sets Docker's MTU to 1410 for KinD               |
@@ -373,7 +377,8 @@ binary every cluster's unit runs.
 
 ## Related documentation
 
-- [Project Setup](project-setup.md) for the prerequisites and service accounts
-- [GEM Networking](gem-networking.md) for the overlay addressing scheme
-- [Cloud Build](cloud-build.md) for the SSH key handshake this host performs
-- [Edge Router](edge-router.md) for service tunnels
+- [Project Setup](project-setup.md) covers the prerequisites and service
+  accounts.
+- [GEM Networking](gem-networking.md) covers the overlay addressing scheme.
+- [Cloud Build](cloud-build.md) covers the SSH key handshake this host performs.
+- [Cluster Router](cluster-router.md) covers per-cluster service tunnels.

@@ -13,7 +13,8 @@ makes builds repeatable and visible to everyone with access to your GCP project.
 Both pipelines run the same Terraform modules and Ansible playbooks you would
 run yourself, but neither creates nor manages the shared infrastructure. The GCP
 project foundation and the admin workstation have to exist before you submit
-your first build. The edge router is optional, and a build works without one.
+your first build. Each cluster's `<cluster>-router` VM is provisioned and torn
+down as part of the cluster build and teardown pipelines.
 
 ## One-time setup
 

@@ -2,8 +2,8 @@
 
 GEM provisions infrastructure with independent Terraform root modules under
 `terraform/<name>/` (`foundation`, `admin-workstation`, `cluster`,
-`edge-router`, `cloudbuild`). Each uses a GCS backend and a service-account
-impersonation pattern. Match an existing module rather than inventing a layout.
+`cloudbuild`). Each uses a GCS backend and a service-account impersonation
+pattern. Match an existing module rather than inventing a layout.
 
 ## File convention
 

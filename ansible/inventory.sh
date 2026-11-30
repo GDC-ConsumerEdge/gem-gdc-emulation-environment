@@ -46,7 +46,6 @@ fetch_state() {
 # Fetch states
 fetch_state "foundation/state" "foundation"
 fetch_state "admin-workstation/state" "admin-workstation"
-fetch_state "edge-router/state" "edge-router"
 
 # Check if it's in environment, else default.
 CLUSTER_NAME="${CLUSTER_NAME:-}"
@@ -145,10 +144,10 @@ if [ -z "$NODE_STORAGE_SIZE" ]; then
   NODE_STORAGE_SIZE="100GB"
 fi
 
-# Fetch Edge Router details (Optional)
+# Fetch Cluster Router details (Optional)
 # shellcheck disable=SC2034
-EDGE_ROUTER_IP=$(get_tf_output "edge-router" "edge_router_ip")
-EDGE_ROUTER_NAME=$(get_tf_output "edge-router" "edge_router_name")
+CLUSTER_ROUTER_IP=$(get_tf_output "cluster" "cluster_router_ip")
+CLUSTER_ROUTER_NAME=$(get_tf_output "cluster" "cluster_router_name")
 
 # If Admin WS isn't deployed yet, return empty inventory
 if [ -z "$GEM_WS_NAME" ]; then
@@ -196,14 +195,14 @@ $(if [ -n "$BMCTL_VERSION" ]; then echo "      \"bmctl_version\": \"${BMCTL_VERS
   "cluster_nodes": {
     "hosts": $(if [ -n "$NODE1_NAME" ]; then echo "[\"node1\", \"node2\", \"node3\"]"; else echo "[]"; fi)
   },
-  "edge_router": {
-    "hosts": $(if [ -n "$EDGE_ROUTER_NAME" ]; then echo "[\"edge_router_host\"]"; else echo "[]"; fi)
+  "cluster_router": {
+    "hosts": $(if [ -n "$CLUSTER_ROUTER_NAME" ]; then echo "[\"cluster_router_host\"]"; else echo "[]"; fi)
   },
   "gdc_nodes": {
     "children": [
       "workstation"
       $(if [ -n "$NODE1_NAME" ]; then echo ', "cluster_nodes"'; fi)
-      $(if [ -n "$EDGE_ROUTER_NAME" ]; then echo ', "edge_router"'; fi)
+      $(if [ -n "$CLUSTER_ROUTER_NAME" ]; then echo ', "cluster_router"'; fi)
     ]
   },
   "_meta": {
@@ -214,10 +213,10 @@ $(if [ -n "$BMCTL_VERSION" ]; then echo "      \"bmctl_version\": \"${BMCTL_VERS
         "vxlan_ip": "${VXLAN_BASE}.100",
         "host_octet": 100
       }
-$(if [ -n "$EDGE_ROUTER_NAME" ]; then cat <<INNER_EOF
-      , "edge_router_host": {
-        "ansible_host": "${EDGE_ROUTER_NAME}",
-        "internal_ip": "${EDGE_ROUTER_IP}",
+$(if [ -n "$CLUSTER_ROUTER_NAME" ]; then cat <<INNER_EOF
+      , "cluster_router_host": {
+        "ansible_host": "${CLUSTER_ROUTER_NAME}",
+        "internal_ip": "${CLUSTER_ROUTER_IP}",
         "vxlan_ip": "${VXLAN_BASE}.254",
         "host_octet": 254
       }

@@ -23,9 +23,11 @@
         groups: gdc_nodes
         internal_ip: "{{ item.ip }}"
       loop:
+        - {name: 'gem_admin_ws', ip: '10.10.0.2'}
         - {name: 'node1', ip: '10.10.0.8'}
         - {name: 'node2', ip: '10.10.0.4'}
-        - {name: 'node3', ip: '10.10.0.7',}
+        - {name: 'node3', ip: '10.10.0.7'}
+        - {name: 'cluster_router_host', ip: '10.10.0.5',}
 
 - name: Test VXLAN Configuration Rendering for Administrative Workstation
   hosts: localhost
@@ -53,13 +55,13 @@
     - name: Compile dynamic VXLAN definitions list (Workstation)
       ansible.builtin.set_fact:
         vxlan_definitions: >-
-          {% set defs = [{'iface': 'vx-rackq8-2959', 'vni': '2959013', 'ip_cidr': '10.200.13.100/24'}] %}
-          {% if secondary_networks is defined and secondary_networks | length > 0 %}
+          {% set defs = [{'iface': 'vx-rackq8-2959', 'vni': '2959013', 'ip_cidr': '10.200.13.100/24', 'is_primary': true}] %}
+          {% if secondary_networks is defined and inventory_hostname != 'gem_admin_ws' %}
           {% for net in secondary_networks %}
-          {% set sec_if = 'sec-' ~ (cluster_name | replace('-', '') | truncate(6, True, '', 0)) ~ '-' ~ net.vlan_id %}
+          {% set sec_if = 'gdcenet0.' ~ net.vlan_id %}
           {% set sec_vni = (vxlan_id | int) + loop.index %}
           {% set sec_ip = (net.subnet | split('.'))[:3] | join('.') ~ '.' ~ host_octet ~ '/24' %}
-          {% set _ = defs.append({'iface': sec_if, 'vni': sec_vni, 'ip_cidr': sec_ip}) %}
+          {% set _ = defs.append({'iface': sec_if, 'vni': sec_vni, 'ip_cidr': sec_ip, 'is_primary': false}) %}
           {% endfor %}
           {% endif %}
           {{ defs }}
@@ -68,12 +70,13 @@
       ansible.builtin.set_fact:
         vxlan_defs_list: "{{ vxlan_definitions | from_yaml }}"
 
-    - name: Assert compiled names are compliant with IFNAMSIZ (<= 15 chars)
+    - name: Assert Admin Workstation receives primary overlay only (no secondary networks)
       ansible.builtin.assert:
         that:
-          - "(item.iface | length) <= 15"
-        fail_msg: "🚨 IFNAMSIZ ERROR: Dynamic interface '{{ item.iface }}' exceeds 15 characters limit!"
-      loop: "{{ vxlan_defs_list }}"
+          - "(vxlan_defs_list | length) == 1"
+          - "vxlan_defs_list[0].iface == 'vx-rackq8-2959'"
+          - "(vxlan_defs_list[0].iface | length) <= 15"
+        fail_msg: "Admin Workstation should only receive the primary vx-* interface and no secondary networks!"
 
     - name: Render NetDev and Network profiles
       ansible.builtin.template:
@@ -175,11 +178,7 @@
           iface: "gdcenet0.123"
           vni: "2959014"
           ip_cidr: "172.16.12.2/24"
-        groups:
-          gdc_nodes: ['node1', 'node2', 'node3']
-        hostvars:
-          node2: {internal_ip: '10.10.0.4'}
-          node3: {internal_ip: '10.10.0.7'}
+          is_primary: false
 
     - name: Slurp rendered files
       ansible.builtin.slurp:
@@ -197,11 +196,13 @@
           - "'VNI=2959014' in (node_rendered_files.results[0].content | b64decode)"
         fail_msg: "Node NetDev parameters validation failed!"
 
-    - name: Verify Node FDB MAC forwarding peers
+    - name: Verify Node FDB MAC forwarding peers exclude admin workstation on secondary networks
       ansible.builtin.assert:
         that:
           - "'Destination=10.10.0.4' in (node_rendered_files.results[1].content | b64decode)"
           - "'Destination=10.10.0.7' in (node_rendered_files.results[1].content | b64decode)"
+          - "'Destination=10.10.0.5' in (node_rendered_files.results[1].content | b64decode)"
+          - "'Destination=10.10.0.2' not in (node_rendered_files.results[1].content | b64decode)"
         fail_msg: "Node Bridge FDB peer configurations validation failed!"
 
     - name: Clean up Node test directory
@@ -209,12 +210,12 @@
         path: "/tmp/vxlan_node_test"
         state: absent
 
-- name: Test VXLAN Configuration and TCPMSS Rendering for Edge Router
+- name: Test VXLAN Configuration and TCPMSS Rendering for Cluster Router
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
-    inventory_hostname: "edge_router_host"
+    inventory_hostname: "cluster_router_host"
     cluster_name: "rack-q8cui"
     vxlan_id: "2959013"
     internal_ip: "10.10.0.5"
@@ -223,61 +224,62 @@
       - {vlan_id: 123, subnet: "172.16.12.0/24", gateway: "172.16.12.1"}
       - {vlan_id: 456, subnet: "192.168.45.0/24", gateway: "192.168.45.1"}
   tasks:
-    - name: Ensure Edge Router test directory exists
+    - name: Ensure Cluster Router test directory exists
       ansible.builtin.file:
-        path: "/tmp/vxlan_er_test"
+        path: "/tmp/vxlan_router_test"
         state: directory
         mode: "0755"
 
-    - name: Compile dynamic VXLAN definitions list (Edge Router)
+    - name: Compile dynamic VXLAN definitions list (Cluster Router)
       ansible.builtin.set_fact:
-        er_vxlan_definitions: >-
-          {% set defs = [{'iface': 'vx-rackq8-2959', 'vni': '2959013', 'ip_cidr': '10.200.13.254/24'}] %}
+        router_vxlan_definitions: >-
+          {% set defs = [{'iface': 'vxlan0', 'vni': '2959013', 'ip_cidr': '10.200.13.254/24', 'is_primary': true}] %}
           {% for net in secondary_networks %}
-          {% set sec_if = 'sec-' ~ (cluster_name | replace('-', '') | truncate(6, True, '', 0)) ~ '-' ~ net.vlan_id %}
+          {% set sec_if = 'gdcenet0.' ~ net.vlan_id %}
           {% set sec_vni = (vxlan_id | int) + loop.index %}
           {% set sec_ip = net.gateway ~ '/' ~ (net.subnet | split('/') | last) %}
-          {% set _ = defs.append({'iface': sec_if, 'vni': sec_vni, 'ip_cidr': sec_ip}) %}
+          {% set _ = defs.append({'iface': sec_if, 'vni': sec_vni, 'ip_cidr': sec_ip, 'is_primary': false}) %}
           {% endfor %}
           {{ defs }}
 
-    - name: Parse Edge Router VXLAN definitions
+    - name: Parse Cluster Router VXLAN definitions
       ansible.builtin.set_fact:
-        er_vxlan_defs_list: "{{ er_vxlan_definitions | from_yaml }}"
+        router_vxlan_defs_list: "{{ router_vxlan_definitions | from_yaml }}"
 
-    - name: Assert Edge Router secondary interfaces use gateway IP and obey IFNAMSIZ
+    - name: Assert Cluster Router interfaces use node-style names and gateway IPs
       ansible.builtin.assert:
         that:
-          - "(er_vxlan_defs_list[1].iface | length) <= 15"
-          - "er_vxlan_defs_list[1].iface == 'sec-rackq8-123'"
-          - "er_vxlan_defs_list[1].ip_cidr == '172.16.12.1/24'"
-          - "er_vxlan_defs_list[2].iface == 'sec-rackq8-456'"
-          - "er_vxlan_defs_list[2].ip_cidr == '192.168.45.1/24'"
-        fail_msg: "Edge Router secondary interface gateway IP or name assertion failed!"
+          - "router_vxlan_defs_list[0].iface == 'vxlan0'"
+          - "router_vxlan_defs_list[0].ip_cidr == '10.200.13.254/24'"
+          - "router_vxlan_defs_list[1].iface == 'gdcenet0.123'"
+          - "router_vxlan_defs_list[1].ip_cidr == '172.16.12.1/24'"
+          - "router_vxlan_defs_list[2].iface == 'gdcenet0.456'"
+          - "router_vxlan_defs_list[2].ip_cidr == '192.168.45.1/24'"
+        fail_msg: "Cluster Router interface name or gateway IP assertion failed!"
 
     - name: Render TCP MSS clamping systemd service template
       ansible.builtin.template:
         src: "../roles/vxlan/templates/vxlan-tcpmss.service.j2"
-        dest: "/tmp/vxlan_er_test/vxlan-tcpmss-rack-q8cui.service"
+        dest: "/tmp/vxlan_router_test/vxlan-tcpmss-rack-q8cui.service"
         mode: "0644"
       vars:
-        vxlan_interfaces: "{{ er_vxlan_defs_list }}"
+        vxlan_interfaces: "{{ router_vxlan_defs_list }}"
 
     - name: Slurp rendered TCP MSS clamping service
       ansible.builtin.slurp:
-        src: "/tmp/vxlan_er_test/vxlan-tcpmss-rack-q8cui.service"
+        src: "/tmp/vxlan_router_test/vxlan-tcpmss-rack-q8cui.service"
       register: tcpmss_rendered
 
     - name: Verify TCP MSS clamping rules for all VXLAN interfaces
       ansible.builtin.assert:
         that:
           - "'Description=GEM VXLAN TCP MSS Clamping (rack-q8cui)' in (tcpmss_rendered.content | b64decode)"
-          - "'-o vx-rackq8-2959 -j TCPMSS --clamp-mss-to-pmtu' in (tcpmss_rendered.content | b64decode)"
-          - "'-o sec-rackq8-123 -j TCPMSS --clamp-mss-to-pmtu' in (tcpmss_rendered.content | b64decode)"
-          - "'-o sec-rackq8-456 -j TCPMSS --clamp-mss-to-pmtu' in (tcpmss_rendered.content | b64decode)"
+          - "'-o vxlan0 -j TCPMSS --clamp-mss-to-pmtu' in (tcpmss_rendered.content | b64decode)"
+          - "'-o gdcenet0.123 -j TCPMSS --clamp-mss-to-pmtu' in (tcpmss_rendered.content | b64decode)"
+          - "'-o gdcenet0.456 -j TCPMSS --clamp-mss-to-pmtu' in (tcpmss_rendered.content | b64decode)"
         fail_msg: "TCP MSS clamping systemd unit failed assertions!"
 
-    - name: Clean up Edge Router test directory
+    - name: Clean up Cluster Router test directory
       ansible.builtin.file:
-        path: "/tmp/vxlan_er_test"
+        path: "/tmp/vxlan_router_test"
         state: absent

@@ -26,14 +26,11 @@ infrastructure from ephemeral GEM workload clusters:
 - **Foundation (`terraform/foundation`)**: Provisions the core VPC networks
   (`gem-clusters-vpc`), subnets, Cloud NAT, and foundational Service Accounts
   required to run the environment.
-- **Admin Workstation (`terraform/admin-workstation`)**: A dedicated, GCE
+- **Admin Workstation (`terraform/admin-workstation`)**: A dedicated GCE
   instance (`gem-admin-ws`) used to build and manage the GEM workload clusters.
-- **Edge Router (`terraform/edge-router`)**: An optional VM attached to both the
-  VPC and every cluster's overlay network, which developers tunnel through to
-  reach Kubernetes Services running within the GEM cluster.
-- **GEM Clusters (`terraform/cluster`)**: A dedicated, 3-node GDC-like
-  environment, used to run Kubernetes workloads, including virtual machines with
-  VMRuntime. Multiple isolated GEM clusters can be deployed in the same GCP
+- **GEM Clusters (`terraform/cluster`)**: A dedicated 3-node GDC-like
+  environment paired with its own `<cluster>-router` VM for overlay access and
+  SSH tunneling. Multiple isolated GEM clusters can be deployed in the same GCP
   project.
 
 ## Getting Started
@@ -162,36 +159,12 @@ cd ${REPO_ROOT}/ansible
 ansible-playbook admin-workstation.yaml
 ```
 
-### Deploy the GEM Edge Router
-
-To access services running inside your GEM cluster including HTTP, RDP, VNC, or
-other TCP-based protocols, the GEM Edge Router is the host through which this
-traffic will pass.
-
-The Edge Router has network connectivity to each GEM cluster in your
-environment, including to all VXLAN secondary networks. Nothing is exposed
-directly: you reach those addresses by opening SSH port forwards through the
-Edge Router with [`scripts/gem-tunnel.sh`](scripts/gem-tunnel.sh), which turns
-its connectivity into reachability from your local workstation.
-
-```bash
-cd ${REPO_ROOT}/terraform/edge-router
-
-terraform init -upgrade -reconfigure \
-  -backend-config="bucket=${TF_STATE_BUCKET}" \
-  -backend-config="prefix=edge-router/state" \
-  -backend-config="impersonate_service_account=${PROVISIONING_SA_EMAIL}"
-
-terraform apply
-
-cd ${REPO_ROOT}/ansible
-ansible-playbook edge-router.yaml
-```
-
 ### Provision and Deploy a GEM Cluster
 
 You can deploy as many isolated GEM clusters as your GCP quota allows by
-changing the `CLUSTER_NAME`.
+changing `CLUSTER_NAME`. Each cluster provisions three compute nodes and a
+dedicated `<cluster>-router` VM attached to the cluster's primary and secondary
+VXLAN overlays.
 
 GEM provides emulation for multiple versions of GDC. This can be specified at
 build time through the `emulate_gdc_version` variable. If `emulate_gdc_version`
@@ -272,7 +245,7 @@ at build time with the `-var="hardware_variant="` argument.
 
 Once the build has finished, you can reach the cluster from the admin
 workstation or from your local machine, and reach the Services running on it
-through the Edge Router.
+through `<cluster>-router`.
 
 ### Initial GEM Cluster Access
 
@@ -311,21 +284,20 @@ permitting other users to access the cluster.
 
 ### Access Services Running on A GEM Cluster
 
-Access to the various Kubernetes Services running within a GEM cluster is
-facilitated through the GEM Edge Router, using long-lived SSH tunnels. Your
-local workstation will create an SSH tunnel using `gcloud compute ssh`, which is
-a thin wrapper around ssh that takes care of authentication, translation of an
-instance name into an IP address and connectivity through the GCP
+Access to Kubernetes Services running within a GEM cluster goes through the
+cluster's `<cluster>-router` VM using long-lived SSH tunnels. Your local
+workstation opens the SSH tunnel with `gcloud compute ssh`, which handles
+authentication, instance lookup, and connectivity through the GCP
 [Identity-Aware Proxy](https://docs.cloud.google.com/iap/docs/concepts-overview).
-All of this enables you to securely access your GEM VM instances from your local
-workstation without exposing the VM instances to the internet.
+This lets you reach your GEM cluster services from your local workstation
+without exposing any VM to the internet.
 
-Currently, only connectivity to MetalLB VIPs (Kubernetes Service of
-`type: LoadBalancer`) is supported.
+Only connectivity to MetalLB VIPs (Kubernetes Services of `type: LoadBalancer`)
+and secondary-network addresses is supported.
 
-[`gem-tunnel.sh`](./scripts/gem-tunnel.sh) will assist in creating a secure
-tunnel to the GEM Edge Router, which then forwards the traffic to MetalLB VIPs
-running within a GEM cluster.
+[`gem-tunnel.sh`](./scripts/gem-tunnel.sh) opens a tunnel through
+`<cluster>-router`, which forwards the traffic to MetalLB VIPs inside the
+cluster.
 
 To start, identify the Service you wish to connect to:
 
@@ -335,12 +307,12 @@ NAME                         TYPE           CLUSTER-IP       EXTERNAL-IP     POR
 application-webserver        LoadBalancer   10.109.51.163    10.200.145.52   80:32611/TCP
 ```
 
-Once you have a Service with an External IP, you can pass that to
-`gem-tunnel.sh`, either as an address or as a `namespace/service` name that
-resolves with your local `kubectl`:
+Once you have a Service with an External IP, pass `--cluster` (or export
+`CLUSTER_NAME`) along with the IP address or `namespace/service` name to
+`gem-tunnel.sh`:
 
 ```
-./scripts/gem-tunnel.sh --http applications/application-webserver
+./scripts/gem-tunnel.sh --cluster ${CLUSTER_NAME} --http applications/application-webserver
 
 
               \ \        💎       \ \
@@ -357,7 +329,7 @@ resolves with your local `kubectl`:
   Press Ctrl-C to disconnect
 ```
 
-At this point, you are able to connect to http://localhost:8080 from your local
+At this point, you can connect to http://localhost:8080 from your local
 workstation and reach the application running in your GEM cluster:
 
 ```
@@ -372,10 +344,10 @@ Content-Length: 25416
 Connection: close
 ```
 
-GEM Tunnel has convenience flags for typical protocols like HTTP, RDP and VNC,
-supports any TCP-based protocol through the `--tunnel` flag, and will open as
-many destinations as you ask for over a single tunnel. See
-[Reaching a service](docs/edge-router.md#reaching-a-service) for further
+GEM Tunnel has convenience flags for typical protocols like HTTP, RDP, and VNC,
+supports any TCP-based protocol through the `--tunnel` flag, and opens multiple
+destinations over a single tunnel. See
+[Reaching a service](docs/cluster-router.md#reaching-a-service) for further
 examples, or run `${REPO_ROOT}/scripts/gem-tunnel.sh --help`.
 
 ## Cleanup
@@ -406,7 +378,7 @@ terraform destroy -var="cluster_name=${CLUSTER_NAME}"
 | :----------------------------------------------- | :------------------------------------------------------------------------------------------ |
 | [Project Setup](docs/project-setup.md)           | Configuring a GCP project by hand, and what `project-setup.sh` automates                    |
 | [Admin Workstation](docs/admin-workstation.md)   | What runs on `gem-admin-ws`, how to connect, and the multi-version `bmctl` setup            |
-| [Edge Router](docs/edge-router.md)               | Reaching cluster Services, and the full `gem-tunnel.sh` reference                           |
+| [Cluster Router](docs/cluster-router.md)         | Per-cluster `<cluster>-router` VM, reaching Services, and `gem-tunnel.sh` reference         |
 | [GEM Networking](docs/gem-networking.md)         | GEM networking overview, the GCP VPC layout and VXLAN overlay                               |
 | [Secondary Networks](docs/secondary-networks.md) | Emulating GDC secondary networks, the Multi-Network Gateway API, and `gem-network-operator` |
 | [Storage](docs/storage.md)                       | TopoLVM, and the Gatekeeper mutations that emulate Robin SDS                                |

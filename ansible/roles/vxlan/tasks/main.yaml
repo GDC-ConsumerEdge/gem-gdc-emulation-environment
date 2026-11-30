@@ -23,33 +23,27 @@
       if you added a new host, add host_octet to its hostvars.
 - name: Set dynamic interface and service names
   ansible.builtin.set_fact:
-    # Because the admin workstation and edge router will have connectivity to all
-    # deployed GEM clusters, they will need a cluster-specific VXLAN interface name.
-    # Each cluster node is unique and can use the default vxlan0 interface name, which
-    # MetalLB will auto-detect, bind to and use to answer ARP requests. The following
-    # configures a unique vxlan interface name derived from the cluster name on the
-    # admin workstation and edge router, and will use vxlan0 on cluster nodes.
+    # Because the admin workstation is shared across all deployed GEM clusters,
+    # it needs a cluster-specific VXLAN interface name. Each cluster node and
+    # per-cluster router serves a single cluster, so both use vxlan0 (which
+    # MetalLB auto-detects on nodes).
     vxlan_iface: >-
-      {%- if inventory_hostname in ['gem_admin_ws', 'edge_router_host'] -%} {{ vxlan_primary_iface | trim }}{%- else -%} vxlan0{%- endif -%}
+      {%- if inventory_hostname == 'gem_admin_ws' -%} {{ vxlan_primary_iface | trim }}{%- else -%} vxlan0{%- endif -%}
 
 - name: Build list of VXLAN interface definitions
   ansible.builtin.set_fact:
     vxlan_definitions: >-
-      {% set defs = [{'iface': vxlan_iface, 'vni': vxlan_id, 'ip_cidr': vxlan_ip ~ '/24'}] %}
-      {% if secondary_networks is defined %}
+      {% set defs = [{'iface': vxlan_iface, 'vni': vxlan_id, 'ip_cidr': vxlan_ip ~ '/24', 'is_primary': true}] %}
+      {% if secondary_networks is defined and inventory_hostname != 'gem_admin_ws' %}
       {% for net in secondary_networks %}
-      {% if inventory_hostname in ['gem_admin_ws', 'edge_router_host'] %}
-      {% set sec_if = 'sec-' ~ (cluster_name | replace('-', '') | truncate(6, True, '', 0)) ~ '-' ~ net.vlan_id %}
-      {% else %}
       {% set sec_if = 'gdcenet0.' ~ net.vlan_id %}
-      {% endif %}
       {% set sec_vni = (vxlan_id | int) + loop.index %}
-      {% if inventory_hostname == 'edge_router_host' and net.gateway is defined %}
+      {% if inventory_hostname == 'cluster_router_host' and net.gateway is defined %}
       {% set sec_ip = net.gateway ~ '/' ~ (net.subnet | split('/') | last) %}
       {% else %}
       {% set sec_ip = (net.subnet | split('.'))[:3] | join('.') ~ '.' ~ host_octet ~ '/24' %}
       {% endif %}
-      {% set _ = defs.append({'iface': sec_if, 'vni': sec_vni, 'ip_cidr': sec_ip}) %}
+      {% set _ = defs.append({'iface': sec_if, 'vni': sec_vni, 'ip_cidr': sec_ip, 'is_primary': false}) %}
       {% endfor %}
       {% endif %}
       {{ defs }}
@@ -59,9 +53,9 @@
     vxlan_defs_list: "{{ vxlan_definitions | from_yaml }}"
 
 # To prevent a race condition with the 'gem-cron-overlay-sync.sh' background cron job
-# on the Admin Workstation and Edge Router, we leverage a staging directory. By staging,
-# uploading, and then copying them to their final destination, we ensure the overlay-sync
-# cron job doesn't clean up the files before they're written to /etc/systemd
+# on the Admin Workstation, we leverage a staging directory. By staging, uploading, and
+# then copying them to their final destination, we ensure the overlay-sync cron job
+# doesn't clean up the files before they're written to /etc/systemd
 - name: Ensure VXLAN staging directory exists
   ansible.builtin.file:
     path: /tmp/gem-vxlan-staging
@@ -82,7 +76,7 @@
     mode: "0644"
   loop: "{{ vxlan_defs_list }}"
 
-- name: Ensure active gcloud account is configured for root on shared hosts
+- name: Ensure active gcloud account is configured for root on admin workstation
   ansible.builtin.shell: |
     set -o pipefail
     CURRENT_ACC=$(gcloud config get-value account 2>/dev/null || true)
@@ -94,7 +88,7 @@
     fi
   args:
     executable: /bin/bash
-  when: inventory_hostname in ['gem_admin_ws', 'edge_router_host']
+  when: inventory_hostname == 'gem_admin_ws'
   changed_when: false
 
 - name: Copy generated .netdev configurations to GCS overlay sync bucket
@@ -103,7 +97,7 @@
     /tmp/gem-vxlan-staging/10-{{ item.iface }}.netdev
     gs://gem-{{ gcp_project_id }}-overlay-sync/{{ inventory_hostname }}/
   loop: "{{ vxlan_defs_list }}"
-  when: inventory_hostname in ['gem_admin_ws', 'edge_router_host']
+  when: inventory_hostname == 'gem_admin_ws'
   changed_when: true
 
 - name: Copy generated .network configurations to GCS overlay sync bucket
@@ -112,7 +106,7 @@
     /tmp/gem-vxlan-staging/10-{{ item.iface }}.network
     gs://gem-{{ gcp_project_id }}-overlay-sync/{{ inventory_hostname }}/
   loop: "{{ vxlan_defs_list }}"
-  when: inventory_hostname in ['gem_admin_ws', 'edge_router_host']
+  when: inventory_hostname == 'gem_admin_ws'
   changed_when: true
 
 - name: Ensure /etc/systemd/network directory has correct execute and read permissions

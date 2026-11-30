@@ -20,6 +20,14 @@ output "cluster_nodes_names" {
   value = { for k, v in google_compute_instance.gdc_vms : k => v.name }
 }
 
+output "cluster_router_ip" {
+  value = google_compute_instance.cluster_router.network_interface[0].network_ip
+}
+
+output "cluster_router_name" {
+  value = google_compute_instance.cluster_router.name
+}
+
 output "cluster_name" { value = var.cluster_name }
 output "bmctl_version" { value = var.bmctl_version }
 output "project_id" { value = var.project_id }

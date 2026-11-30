@@ -40,7 +40,6 @@ from gem_api.models.clusters import (
     ClusterDeleteRequest,
     SecondaryNetworkConfig,
 )
-from gem_api.models.edge_router import EdgeRouterCreateRequest, EdgeRouterDeleteRequest
 from gem_api.models.operations import OperationStatus, OperationType
 from gem_api.models.workstation import (
     WorkstationCreateRequest,
@@ -583,7 +582,7 @@ async def test_runner_execute_command_and_non_mock_pipelines(
             "op-exec", ["false"], tmp_path, {}, "Step Fail", "Failing"
         )
 
-    # 2. Test non-mock pipelines (cluster, workstation, edge router create & delete)
+    # 2. Test non-mock pipelines (cluster and workstation create & delete)
     with patch.object(runner, "_execute_command", AsyncMock()) as mock_exec:
         await mgr.register_operation("op-c-create", OperationType.CLUSTER_CREATE, "c1")
         await runner.run_cluster_create(
@@ -620,21 +619,9 @@ async def test_runner_execute_command_and_non_mock_pipelines(
         )
         await runner.run_workstation_delete(WorkstationDeleteRequest(), "op-ws-del")
         assert mgr.get_operation("op-ws-del").status == OperationStatus.SUCCEEDED
+        assert mock_exec.await_count >= 11
 
-        await mgr.register_operation(
-            "op-er-create", OperationType.EDGE_ROUTER_CREATE, "er"
-        )
-        await runner.run_edge_router_create(EdgeRouterCreateRequest(), "op-er-create")
-        assert mgr.get_operation("op-er-create").status == OperationStatus.SUCCEEDED
-
-        await mgr.register_operation(
-            "op-er-del", OperationType.EDGE_ROUTER_DELETE, "er-d"
-        )
-        await runner.run_edge_router_delete(EdgeRouterDeleteRequest(), "op-er-del")
-        assert mgr.get_operation("op-er-del").status == OperationStatus.SUCCEEDED
-        assert mock_exec.await_count >= 12
-
-    # 3. Test pipeline error recording when _execute_command raises
+        # 3. Test pipeline error recording when _execute_command raises
     with patch.object(
         runner, "_execute_command", AsyncMock(side_effect=RuntimeError("tf boom"))
     ):
@@ -654,16 +641,6 @@ async def test_runner_execute_command_and_non_mock_pipelines(
             (
                 "err-ws-del",
                 runner.run_workstation_delete(WorkstationDeleteRequest(), "err-ws-del"),
-            ),
-            (
-                "err-er-create",
-                runner.run_edge_router_create(
-                    EdgeRouterCreateRequest(), "err-er-create"
-                ),
-            ),
-            (
-                "err-er-del",
-                runner.run_edge_router_delete(EdgeRouterDeleteRequest(), "err-er-del"),
             ),
         ]:
             await mgr.register_operation(

@@ -113,11 +113,10 @@ if [ "$RUN_TERRAFORM" = true ]; then
             ["foundation"]="foundation.tftest.hcl"
             ["admin-workstation"]="admin_workstation.tftest.hcl"
             ["cluster"]="unit.tftest.hcl"
-            ["edge-router"]="edge_router.tftest.hcl"
             ["cloudbuild"]="cloudbuild.tftest.hcl"
         )
 
-        for module in foundation admin-workstation cluster edge-router cloudbuild; do
+        for module in foundation admin-workstation cluster cloudbuild; do
             test_file="${TF_MODULE_TESTS[$module]}"
             mod_dir="$TEMP_TF_ROOT/$module"
             mkdir -p "$mod_dir/tests"

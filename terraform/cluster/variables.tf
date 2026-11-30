@@ -87,3 +87,9 @@ variable "node_storage_size" {
   description = "The size of the node storage partition (e.g., 100GB)."
   default     = "100GB"
 }
+
+variable "router_machine_type" {
+  type        = string
+  description = "GCE machine type for the per-cluster router VM."
+  default     = "e2-small"
+}

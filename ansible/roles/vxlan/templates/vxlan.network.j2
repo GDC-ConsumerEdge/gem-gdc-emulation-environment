@@ -20,7 +20,7 @@ Address={{ item.ip_cidr }}
 
 # Static Forwarding Database (FDB) Peers across cluster underlay network
 {% for node in groups['gdc_nodes'] %}
-{% if node != inventory_hostname %}
+{% if node != inventory_hostname and (item.is_primary | default(true) or node != 'gem_admin_ws') %}
 [BridgeFDB]
 MACAddress=00:00:00:00:00:00
 Destination={{ hostvars[node].internal_ip }}

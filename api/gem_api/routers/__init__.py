@@ -14,7 +14,6 @@
 
 from gem_api.routers.cluster_operations import router as cluster_operations_router
 from gem_api.routers.clusters import router as clusters_router
-from gem_api.routers.edge_router import router as edge_router_router
 from gem_api.routers.operations import router as operations_router
 from gem_api.routers.projects import router as projects_router
 from gem_api.routers.workstation import router as workstation_router
@@ -22,7 +21,6 @@ from gem_api.routers.workstation import router as workstation_router
 __all__ = [
     "cluster_operations_router",
     "clusters_router",
-    "edge_router_router",
     "operations_router",
     "projects_router",
     "workstation_router",

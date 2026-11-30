@@ -120,4 +120,3 @@ secondary_networks:
 # The maximum Linux interface length is 15 characters, so we ensure the interface name
 # is <= 15 characters.
 vxlan_primary_iface: "vx-{{ (cluster_name | replace('-', '') | truncate(6, True, '', 0)) }}-{{ (vxlan_id | string)[:4] }}"
-vxlan_secondary_iface_prefix: "sec-{{ cluster_name | replace('-', '') | truncate(6, True, '', 0) }}"

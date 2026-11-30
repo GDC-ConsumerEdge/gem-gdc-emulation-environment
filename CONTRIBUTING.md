@@ -168,12 +168,13 @@ three Git stages:
 ### Initialize the Terraform modules
 
 The `terraform_validate` and `terraform_tflint` hooks need each module's
-providers downloaded. Initialize all five without touching remote state:
+providers downloaded. Initialize all four without touching remote state:
 
 ```bash
+# Download Terraform providers for every module without initializing GCS state
 cd ${REPO_ROOT}
 for dir in terraform/foundation terraform/admin-workstation terraform/cluster \
-           terraform/edge-router terraform/cloudbuild; do
+           terraform/cloudbuild; do
   terraform -chdir="${dir}" init -backend=false
 done
 ```
@@ -310,12 +311,12 @@ configured first.
 
 ### Terraform
 
-`terraform test` runs against temporary copies of the five modules under
-`terraform/` (`cluster`, `foundation`, `admin-workstation`, `edge-router`, and
-`cloudbuild`) with `mock_provider "google"`, so it plans against fake resources.
-It needs no credentials and no state bucket, and it creates nothing in GCP. The
-tests live in `terraform/tests/` and assert resource configurations, variable
-validations, and outputs across all modules.
+`terraform test` runs against temporary copies of the four modules under
+`terraform/` (`cluster`, `foundation`, `admin-workstation`, and `cloudbuild`)
+with `mock_provider "google"`, so it plans against fake resources. It needs no
+credentials and no state bucket, and it creates nothing in GCP. The tests live
+in `terraform/tests/` and assert resource configurations, variable validations,
+and outputs across all modules.
 
 ### Ansible
 

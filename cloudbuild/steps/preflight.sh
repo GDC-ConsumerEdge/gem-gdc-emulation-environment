@@ -48,21 +48,9 @@ if [[ "${ws_pubkey}" != "${secret_pubkey}" ]]; then
   exit 1
 fi
 
-if gcloud compute instances describe gem-edge-router --zone="${GEM_GCP_ZONE}" --format="value(name)" --quiet >/dev/null 2>&1; then
-  er_ssh_keys=$(gcloud compute instances describe gem-edge-router \
-    --zone="${GEM_GCP_ZONE}" \
-    --format="value(metadata.items.filter(key:ssh-keys).extract(value).flatten())" \
-    --quiet 2>/dev/null || true)
-  if [[ "${er_ssh_keys}" != *"${secret_pubkey}"* ]]; then
-    echo "🚫 ERROR: SSH key mismatch on gem-edge-router 'ssh-keys' metadata." >&2
-    echo "  Run 'CLUSTER_NAME=none ansible-playbook ansible/edge-router.yaml' to resynchronize gem-edge-router with gem-admin-ws." >&2
-    exit 1
-  fi
-fi
-
 conflict=0
-for n in 1 2 3; do
-  vm="${CLUSTER_NAME}-${n}"
+for suffix in 1 2 3 router; do
+  vm="${CLUSTER_NAME}-${suffix}"
   if gcloud compute instances describe "${vm}" --zone="${GEM_GCP_ZONE}" --format="value(name)" --quiet >/dev/null 2>&1; then
     echo "🚨 Pre-flight: VM ${vm} already exists in ${PROJECT_ID}."
     conflict=1

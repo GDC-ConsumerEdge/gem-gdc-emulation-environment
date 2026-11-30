@@ -9,9 +9,9 @@ mutating real GCP resources. The same procedure runs in CI
 ## Hard rule
 
 Never run `terraform apply`, `terraform destroy`, or a live Ansible play
-(`create-cluster.yaml`, `edge-router.yaml`, `cleanup.yaml`,
-`admin-workstation.yaml`, `restore-vxlan.yaml`, etc.) to validate a change.
-These provision or mutate billable infrastructure. Validation is read-only.
+(`create-cluster.yaml`, `cleanup.yaml`, `admin-workstation.yaml`,
+`restore-vxlan.yaml`, etc.) to validate a change. These provision or mutate
+billable infrastructure. Validation is read-only.
 
 ## Steps
 

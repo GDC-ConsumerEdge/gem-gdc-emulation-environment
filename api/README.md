@@ -1,9 +1,8 @@
 # GEM REST API Service
 
 The GEM REST API provides programmatic endpoints to orchestrate the lifecycle of
-GEM infrastructure (Admin Workstations, Edge Routers, and Clusters) and manage
-day-2 GDC emulation workloads (VirtualMachines, Secondary Networks, ConfigSync,
-and Pods).
+GEM infrastructure (Admin Workstations and Clusters) and manage day-2 GDC
+emulation workloads (VirtualMachines, Secondary Networks, ConfigSync, and Pods).
 
 ## Features
 

@@ -39,7 +39,7 @@
       changed_when: true
 
 - name: Wait dynamically for GCE Guest Agent metadata synchronization
-  hosts: cluster_nodes
+  hosts: cluster_nodes:cluster_router
   gather_facts: false
   tasks:
     - name: Poll SSH until public key is accepted
@@ -62,6 +62,12 @@
   any_errors_fatal: true
   roles:
     - cluster_nodes
+- name: Setup SSH Access and Base OS on Cluster Router
+  hosts: cluster_router
+  become: true
+  any_errors_fatal: true
+  roles:
+    - cluster_router
 - name: Setup VXLAN on all GCE instances
   hosts: gdc_nodes
   become: true

@@ -22,7 +22,7 @@ Validate changes locally without provisioning real infrastructure:
 - `pre-commit run --all-files`: formatting, linting, license headers, and secret
   scanning.
 - `./scripts/run-unit-tests.sh`: runs all four offline test suites (Terraform
-  `terraform test` across all five modules, Ansible check-mode playbooks, Go
+  `terraform test` across all four modules, Ansible check-mode playbooks, Go
   operator tests, and Python API `pytest` suite).
 
 Never run `terraform apply` or live Ansible plays against real GCP resources to
@@ -69,7 +69,6 @@ its usage in this project, refer to the official documentation links below:
 - **OPA Gatekeeper** (Policy Enforcement):
   [Gatekeeper Docs](https://open-policy-agent.github.io/gatekeeper/website/docs/)
 - **TopoLVM** (Storage): [TopoLVM Docs](https://github.com/topolvm/topolvm)
-- **Traefik** (Edge Router): [Traefik Docs](https://doc.traefik.io/traefik/)
 
 ## Component Map
 
@@ -77,18 +76,18 @@ GEM is built from independent components, each provisioned by Terraform and
 configured by Ansible. Start here to find the right code and the deep-dive doc
 for the area you are changing.
 
-| Component                                                                 | Primary code                                                                       | Deep-dive doc                                            |
-| :------------------------------------------------------------------------ | :--------------------------------------------------------------------------------- | :------------------------------------------------------- |
-| Foundation (VPC `gem-clusters-vpc`, subnets, Cloud NAT, APIs)             | `terraform/foundation`                                                             | [docs/gem-networking.md](docs/gem-networking.md)         |
-| Admin Workstation (`gem-admin-ws`, runs `bmctl`)                          | `terraform/admin-workstation`, `ansible/roles/workstation`                         | [docs/admin-workstation.md](docs/admin-workstation.md)   |
-| GEM Clusters (3-node GDC-like environments)                               | `terraform/cluster`, `ansible/roles/{cluster_nodes,gdc_deploy,gvisor,gvisor_node}` | [docs/project-setup.md](docs/project-setup.md)           |
-| Edge Router (SSH tunnel gateway to MetalLB VIPs and overlays)             | `terraform/edge-router`, `ansible/edge-router.yaml`, `scripts/gem-tunnel.sh`       | [docs/edge-router.md](docs/edge-router.md)               |
-| Networking and VXLAN overlay                                              | `ansible/roles/{vxlan,secondary_networks}`                                         | [docs/gem-networking.md](docs/gem-networking.md)         |
-| Secondary Networks and Multi-Network Gateway API (`gem-network-operator`) | `operators/gem-network-operator`, `ansible/roles/secondary_networks`               | [docs/secondary-networks.md](docs/secondary-networks.md) |
-| Storage (TopoLVM + Gatekeeper mutations)                                  | `ansible/roles/{topolvm,gatekeeper}`, `policies/storage`                           | [docs/storage.md](docs/storage.md)                       |
-| Cloud Build pipelines                                                     | `cloudbuild/`, `terraform/cloudbuild`                                              | [docs/cloud-build.md](docs/cloud-build.md)               |
-| GEM REST API (FastAPI orchestration service)                              | `api/`                                                                             | [docs/gem-api.md](docs/gem-api.md)                       |
-| Project / GCP setup                                                       | `project-setup.sh`                                                                 | [docs/project-setup.md](docs/project-setup.md)           |
+| Component                                                                 | Primary code                                                                                      | Deep-dive doc                                            |
+| :------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------ | :------------------------------------------------------- |
+| Foundation (VPC `gem-clusters-vpc`, subnets, Cloud NAT, APIs)             | `terraform/foundation`                                                                            | [docs/gem-networking.md](docs/gem-networking.md)         |
+| Admin Workstation (`gem-admin-ws`, runs `bmctl`)                          | `terraform/admin-workstation`, `ansible/roles/workstation`                                        | [docs/admin-workstation.md](docs/admin-workstation.md)   |
+| GEM Clusters (3-node GDC-like environments + `<cluster>-router`)          | `terraform/cluster`, `ansible/roles/{cluster_nodes,cluster_router,gdc_deploy,gvisor,gvisor_node}` | [docs/project-setup.md](docs/project-setup.md)           |
+| Cluster Router (per-cluster SSH tunnel gateway to MetalLB VIPs/overlays)  | `terraform/cluster/cluster-router.tf`, `ansible/roles/cluster_router`, `scripts/gem-tunnel.sh`    | [docs/cluster-router.md](docs/cluster-router.md)         |
+| Networking and VXLAN overlay                                              | `ansible/roles/{vxlan,secondary_networks}`                                                        | [docs/gem-networking.md](docs/gem-networking.md)         |
+| Secondary Networks and Multi-Network Gateway API (`gem-network-operator`) | `operators/gem-network-operator`, `ansible/roles/secondary_networks`                              | [docs/secondary-networks.md](docs/secondary-networks.md) |
+| Storage (TopoLVM + Gatekeeper mutations)                                  | `ansible/roles/{topolvm,gatekeeper}`, `policies/storage`                                          | [docs/storage.md](docs/storage.md)                       |
+| Cloud Build pipelines                                                     | `cloudbuild/`, `terraform/cloudbuild`                                                             | [docs/cloud-build.md](docs/cloud-build.md)               |
+| GEM REST API (FastAPI orchestration service)                              | `api/`                                                                                            | [docs/gem-api.md](docs/gem-api.md)                       |
+| Project / GCP setup                                                       | `project-setup.sh`                                                                                | [docs/project-setup.md](docs/project-setup.md)           |
 
 ## Constraints and Gotchas
 
@@ -102,16 +101,15 @@ Networking (see [docs/gem-networking.md](docs/gem-networking.md)):
   so all overlay interfaces **must** use an MTU of **1410**. TCP MSS clamping on
   the primary VXLAN interface is required, or large TLS payloads are silently
   dropped (mysterious handshake freezes).
-- **Interface naming is load-bearing**: Nodes use `vxlan0` and
-  `gdcenet0.<vlan_id>` so unmodified GDC `Network` CRs discover them. Shared
-  hosts (workstation, edge router) use `vx-<truncated_cluster>-<vni>` and
-  `sec-<truncated_cluster>-<vlan_id>`. Do not rename without updating every
-  consumer.
+- **Interface naming is load-bearing**: Cluster nodes and `<cluster>-router` use
+  `vxlan0` and `gdcenet0.<vlan_id>` so unmodified GDC `Network` CRs discover
+  them. The shared Admin Workstation (`gem_admin_ws`) attaches only to primary
+  overlays using `vx-<truncated_cluster>-<vni>` (never secondary networks). Do
+  not rename without updating every consumer.
 - **Host Octet Assignment**: `ansible/inventory.sh` emits `host_octet` in each
   host's hostvars (`2`, `3`, `4` for `node1`–`node3`, `100` for `gem_admin_ws`,
-  and `254` for `edge_router_host`), and the `vxlan` role falls back to parsing
-  the trailing digit of `inventory_hostname` when `host_octet` is unset. Do not
-  change node naming without updating `ansible/inventory.sh` and `vxlan`.
+  and `254` for `cluster_router_host`), and the `vxlan` role asserts it is set.
+  Do not change node naming without updating `ansible/inventory.sh` and `vxlan`.
 - **`gem-network-operator` runs per-cluster on the shared Admin Workstation**:
   Multiple clusters' operator instances coexist on one host, so the systemd unit
   disables metrics/health-probe binding
@@ -240,22 +238,6 @@ Platform and Tooling:
   cluster silently reassigns VNIs for unrelated networks, breaking cross-node
   traffic for them. Derive the VNI from the VLAN ID (or a name hash) instead of
   list position before allowing any post-build re-run of that role.
-- **Traefik on the edge router has no routes and is not in the data path**:
-  `ansible/roles/workstation/tasks/traefik.yaml` creates `/etc/traefik/dynamic/`
-  and nothing in the repo ever writes into it. There are no TCP/UDP entrypoints,
-  no TLS configuration, and no provider that could discover MetalLB VIPs, so
-  `:80` and `:443` return 404. Developer access is `scripts/gem-tunnel.sh`,
-  which is OpenSSH `-L` forwarding through the VM's `sshd` over IAP. Do not
-  describe Traefik as the ingress path, and do not assume a dynamic config
-  exists.
-- **Shared-host secondary interface names omit the VNI**: nodes get
-  `gdcenet0.<vlan_id>`, but the workstation and edge router get
-  `sec-<cluster6>-<vlan_id>` with no VNI component. Two clusters whose first six
-  alphanumeric characters match (`gem-cluster-1` and `gem-cluster-2` both
-  truncate to `gemclu`) collide on the same interface name and the same gateway
-  IP, and `ansible/cleanup.yaml`'s `*<cluster6>*` globs delete the sibling
-  cluster's config from GCS and `/etc/systemd/network`. Include the VNI in the
-  `sec-*` name before supporting same-prefix cluster names.
 - **`gem-network-operator` unit resolves `--webhook-host` through a host key
   that does not exist**: the template reads
   `hostvars['admin_workstation_host']`, but `ansible/inventory.sh` names the
@@ -268,14 +250,6 @@ Platform and Tooling:
   `9443 + md5(cluster_name) % 500` can collide across clusters sharing the
   workstation, which is the same class of bug that metrics and health probes
   were disabled to avoid. Allocate explicitly.
-- **Every cluster's secondary networks claim the same gateway address on the
-  edge router**: `sec_ip` comes from the global `secondary_networks` list, and
-  the edge-router branch of `ansible/roles/vxlan/tasks/main.yaml` assigns
-  `net.gateway` verbatim. Two clusters with entirely different names therefore
-  produce two interfaces (`sec-alpha1-123`, `sec-bravo2-123`) both configured
-  `172.16.12.1/24`: a duplicate address and an overlapping route on one host.
-  This is independent of the `cluster6` name collision above. Secondary networks
-  are effectively single-cluster until gateways are allocated per cluster.
 - **The GEM REST API has no authentication and holds state in memory**: no auth
   dependency exists on any route, CORS allows all origins with credentials, and
   operation records live in a process-local dict keyed by resource name, so the

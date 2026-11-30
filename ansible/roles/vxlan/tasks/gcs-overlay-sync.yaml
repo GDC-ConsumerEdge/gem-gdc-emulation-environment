@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# GEM clusters require dynamic VXLAN overlay interfaces (vx-*, sec-*) which are configured
-# on the Admin Workstation (ws) and Edge Router (er). We're storing these network configurations
-# in GCS and on a schedule, sync the configurations down to the ws and er. This provides
-# a single source of truth for these network configs (GCS), so that the ws and er can
-# be ephemeral. If one of those VMs is rebuilt, all existing vxlan network configurations
-# is synced down to that VM, ensuring they retain connectivity to the GEM clusters.
+# GEM clusters require dynamic primary VXLAN overlay interfaces (vx-*) which are
+# configured on the shared Admin Workstation (ws). We store these network configurations
+# in GCS and on a schedule, sync the configurations down to the ws. This provides
+# a single source of truth for these network configs (GCS), so that the ws can
+# be ephemeral. If the ws is rebuilt, all existing primary vxlan network configurations
+# are synced down to that VM, ensuring it retains connectivity to the GEM clusters.
 - name: Deploy VXLAN Overlay Sync Script
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../scripts/cron-overlay-sync.sh"

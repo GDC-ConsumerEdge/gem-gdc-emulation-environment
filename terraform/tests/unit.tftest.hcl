@@ -84,6 +84,26 @@ run "validate_default_hardware_variant_g2_small_64gb" {
     condition     = output.cluster_name == "test-cluster" && output.node_storage_size == "100GB" && output.cluster_nodes_names["node1"] == "test-cluster-1"
     error_message = "Outputs should match input variables and node names."
   }
+
+  assert {
+    condition     = google_compute_instance.cluster_router.name == "test-cluster-router" && google_compute_instance.cluster_router.machine_type == "e2-small"
+    error_message = "Cluster router should default to <cluster_name>-router with e2-small machine type."
+  }
+
+  assert {
+    condition     = google_compute_instance.cluster_router.can_ip_forward == true && google_compute_instance.cluster_router.metadata["enable-oslogin"] == "FALSE"
+    error_message = "Cluster router must enable IP forwarding and disable OS Login."
+  }
+
+  assert {
+    condition     = google_compute_instance.cluster_router.metadata["ssh-keys"] == "gem:ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ test@ws"
+    error_message = "Cluster router should inherit workstation_pubkey from gem-admin-ws metadata."
+  }
+
+  assert {
+    condition     = output.cluster_router_name == "test-cluster-router"
+    error_message = "Output cluster_router_name should match the cluster router instance name."
+  }
 }
 
 run "validate_g2_small_128gb_hardware_variant" {
@@ -253,8 +273,8 @@ run "validate_different_zone_same_region" {
   }
 
   assert {
-    condition     = google_compute_instance.gdc_vms["node1"].zone == "us-central1-c" && google_compute_disk.gdc_data_disks["node1"].zone == "us-central1-c"
-    error_message = "Cluster VMs and data disks should be provisioned in var.zone (us-central1-c)."
+    condition     = google_compute_instance.gdc_vms["node1"].zone == "us-central1-c" && google_compute_disk.gdc_data_disks["node1"].zone == "us-central1-c" && google_compute_instance.cluster_router.zone == "us-central1-c"
+    error_message = "Cluster VMs, data disks, and cluster router should be provisioned in var.zone (us-central1-c)."
   }
 
   assert {
@@ -305,5 +325,18 @@ run "validate_auto_discover_workstation_zone_from_state" {
   assert {
     condition     = google_compute_instance.gdc_vms["node1"].zone == "us-central1-c"
     error_message = "Cluster VMs should still be provisioned in var.zone (us-central1-c)."
+  }
+}
+
+run "validate_router_machine_type_override" {
+  command = plan
+
+  variables {
+    router_machine_type = "e2-medium"
+  }
+
+  assert {
+    condition     = google_compute_instance.cluster_router.machine_type == "e2-medium"
+    error_message = "Cluster router should honor router_machine_type override."
   }
 }

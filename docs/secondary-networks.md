@@ -73,15 +73,15 @@ Every key is required. The template applies no `default()` filters, so omitting
 `pod_cidr` or `per_node_ipam_size` fails the role even though the operator
 ignores both values.
 
-| Key                  | Type    | Meaning                                                                                                                                       |
-| :------------------- | :------ | :-------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`               | string  | Name of the `Network` resource, the NetworkAttachmentDefinition, and the MetalLB pool (`<name>-pool`)                                         |
-| `vlan_id`            | integer | Node interface suffix, `gdcenet0.<vlan_id>`. Valid range 1 to 4094, though only the REST API enforces it                                      |
-| `subnet`             | CIDR    | The segment. Supplies host addresses and `prefixLength4`                                                                                      |
-| `gateway`            | IP      | The segment's default gateway. The edge router binds this address, providing a return path to external traffic routed through the edge router |
-| `vip_pool`           | range   | MetalLB address **range** in `start-end` form, not CIDR                                                                                       |
-| `pod_cidr`           | CIDR    | Rendered into an annotation. Not read by the operator                                                                                         |
-| `per_node_ipam_size` | integer | Rendered into an annotation. Not read by the operator                                                                                         |
+| Key                  | Type    | Meaning                                                                                                                                                          |
+| :------------------- | :------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`               | string  | Name of the `Network` resource, the NetworkAttachmentDefinition, and the MetalLB pool (`<name>-pool`)                                                            |
+| `vlan_id`            | integer | Node interface suffix, `gdcenet0.<vlan_id>`. Valid range 1 to 4094, though only the REST API enforces it                                                         |
+| `subnet`             | CIDR    | The segment. Supplies host addresses and `prefixLength4`                                                                                                         |
+| `gateway`            | IP      | The segment's default gateway. The cluster router (`<cluster>-router`) binds this address, providing a return path for traffic routed through the cluster router |
+| `vip_pool`           | range   | MetalLB address **range** in `start-end` form, not CIDR                                                                                                          |
+| `pod_cidr`           | CIDR    | Rendered into an annotation. Not read by the operator                                                                                                            |
+| `per_node_ipam_size` | integer | Rendered into an annotation. Not read by the operator                                                                                                            |
 
 `vip_pool` is a MetalLB-style range despite being rendered into an annotation
 named `gdce-lb-service-vip-cidrs`. It is passed through verbatim into
@@ -126,7 +126,7 @@ flowchart TD
 
     CFG --> VX
     CFG --> SN
-    VX --> IFACE["VXLAN interfaces<br>gdcenet0.vlan, sec-* on shared hosts"]
+    VX --> IFACE["VXLAN interfaces (gdcenet0.vlan on nodes and cluster router)"]
     SN --> CM["ConfigMap gem-provisioned-networks"]
     SN --> NET["Network resource"]
     SN --> OP
@@ -146,28 +146,30 @@ their secondary interfaces and nothing reports an error. See
 
 ### Interface and address assignment
 
-| Host              | Primary interface      | Secondary interface        | Secondary address                                     |
-| :---------------- | :--------------------- | :------------------------- | :---------------------------------------------------- |
-| Cluster nodes     | `vxlan0`               | `gdcenet0.<vlan_id>`       | `<subnet>.<host_octet>/<prefix>`, node octets 2, 3, 4 |
-| Admin workstation | `vx-<cluster6>-<vni4>` | `sec-<cluster6>-<vlan_id>` | `<subnet>.100/<prefix>`                               |
-| Edge router       | `vx-<cluster6>-<vni4>` | `sec-<cluster6>-<vlan_id>` | The network's `gateway` address with `<prefix>`       |
+| Host              | Primary interface      | Secondary interface  | Secondary address                                     |
+| :---------------- | :--------------------- | :------------------- | :---------------------------------------------------- |
+| Cluster nodes     | `vxlan0`               | `gdcenet0.<vlan_id>` | `<subnet>.<host_octet>/<prefix>`, node octets 2, 3, 4 |
+| Cluster router    | `vxlan0`               | `gdcenet0.<vlan_id>` | The network's `gateway` address with `<prefix>`       |
+| Admin workstation | `vx-<cluster6>-<vni4>` | None                 | Not attached to secondary networks                    |
 
-Nodes keep unqualified names so GDC resources and MetalLB discover them. The
-workstation and edge router attach to every cluster at once, so their interface
-names are cluster-scoped and truncated to fit the 15-character Linux limit.
+Cluster nodes and `<cluster>-router` keep unqualified names (`vxlan0` and
+`gdcenet0.<vlan_id>`) because each host serves a single cluster, so unmodified
+GDC `Network` resources and MetalLB discover them without changes. The admin
+workstation attaches only to each cluster's primary overlay (`vx-*`) and never
+binds secondary VLAN interfaces, so multiple clusters can reuse identical
+secondary CIDRs without address or name collisions.
 
-The edge router deliberately takes the `gateway` address. It is emulating the
-top-of-rack switch that would be the default gateway on physical hardware, which
-is what makes it able to route between segments and terminate developer tunnels.
-Pods still use their primary `eth0` interface for general internet egress, so
-the edge router applies no outbound NAT masquerade rules on secondary VLANs.
+The cluster router takes the `gateway` address because it emulates the
+top-of-rack switch that acts as the default gateway on physical hardware, which
+lets it route between segments and terminate developer tunnels. Pods still use
+their primary `eth0` interface for general internet egress, so the cluster
+router applies no outbound NAT masquerade rules on secondary VLANs.
 
 > [!NOTE]
-> Host addresses on the nodes and admin workstation are constructed by taking
-> the first three octets of `subnet` and appending `host_octet` (`2`, `3`, `4`,
-> or `100`) with the subnet's CIDR prefix length. Use `/24` segments (or subnets
-> where the fourth octet is the host portion) so those host offsets fall cleanly
-> inside the subnet.
+> Host addresses on cluster nodes are constructed by taking the first three
+> octets of `subnet` and appending `host_octet` (`2`, `3`, or `4`) with the
+> subnet's CIDR prefix length. Use `/24` segments (or subnets where the fourth
+> octet is the host portion) so those host offsets fall inside the subnet.
 
 ### VNI derivation
 
@@ -199,11 +201,12 @@ are dropped silently and handshakes appear to hang.
 
 ### Persistence across rebuilds
 
-The workstation's and edge router's interface files are mirrored to
-`gs://gem-${PROJECT_ID}-overlay-sync/<host>/` and pulled back by a one-minute
-cron job. This covers `/etc/systemd/network` only; MSS clamping units are not
-restored. See [Edge Router](edge-router.md) and
-[Admin Workstation](admin-workstation.md).
+The admin workstation's primary overlay files are mirrored to
+`gs://gem-${PROJECT_ID}-overlay-sync/gem_admin_ws/` and pulled back by a
+one-minute cron job. Secondary overlays live only on cluster nodes and
+`<cluster>-router` and are restored by re-running
+`ansible-playbook restore-vxlan.yaml`. See [Cluster Router](cluster-router.md)
+and [Admin Workstation](admin-workstation.md).
 
 ## Kubernetes resources
 
@@ -348,7 +351,7 @@ intercepts pod creation and rewrites this into something Multus understands:
    `k8s.v1.cni.cncf.io/networks` entry carrying an explicit `ips` value. The
    allocator excludes the network and broadcast addresses, the gateway, the
    reserved host offsets (`.2` to `.9` for cluster nodes, `.100` for the admin
-   workstation, and `.254` for the edge router), the MetalLB VIP ranges, any
+   workstation, and `.254` for the cluster router), the MetalLB VIP ranges, any
    `GKEGatewayCIDR` ranges for that network, and every address already claimed
    in another live pod's annotations.
 3. It rewrites `networking.gke.io/interfaces` to list only the primary
@@ -570,7 +573,7 @@ be missing from its peers' tables.
 
 An Ansible playbook checks the overlay across all nodes. It validates `vxlan0`
 only, not the secondary interfaces, and it runs against cluster nodes only, so
-the workstation and edge router `sec-*` interfaces go unchecked:
+`<cluster>-router` interfaces go unchecked:
 
 ```bash
 cd ansible
@@ -603,7 +606,7 @@ journalctl -u gem-network-operator-${CLUSTER_NAME} -n 200
 | Every `Network` reports `MissingHostInterface`               | The cluster was built with no `secondary_networks`, so the ConfigMap was never created                                                          |
 | Pod starts but has no `eth1`                                 | The webhook did not fire. `failurePolicy: Ignore` masks an operator outage. Check the unit, and confirm the pod was created rather than updated |
 | Intra-node traffic works, cross-node does not                | VNI mismatch or missing forwarding database entries. Often caused by reordering `secondary_networks`                                            |
-| Connections hang on large payloads or TLS                    | MSS clamping unit missing, commonly after a workstation or edge router rebuild                                                                  |
+| Connections hang on large payloads or TLS                    | MSS clamping unit missing, commonly after a workstation or cluster router rebuild                                                               |
 | `Service` gets no external IP                                | Missing the `networking.gke.io/network` annotation, or the namespace is not in `gdce-allowed-namespaces`                                        |
 | Gateway VIP unreachable from a pod                           | The pod was created before its `GKEGatewayCIDR`                                                                                                 |
 
@@ -635,13 +638,12 @@ chainsaw test --config tests/e2e/chainsaw-configuration.yaml \
 | The guardrail reports rather than gates                     | Child objects are created even when no host interface exists, so a pod can attach to a network with no data plane                               |
 | `host-local` IPAM is not partitioned per node               | The webhook pre-allocates conflict-free `ips` at pod admission, while the underlying `host-local` range is unpartitioned across nodes           |
 | Gateway VIP assignment is not real IPAM                     | The first host address of the matching `GKEGatewayCIDR` is always returned, so two Gateways on one CIDR collide unless you pin `spec.addresses` |
-| Host IP octets assume a `/24`-aligned fourth octet          | Node and workstation secondary IPs concatenate the first three octets of `subnet` with `host_octet`                                             |
+| Host IP octets assume a `/24`-aligned fourth octet          | Node secondary IPs concatenate the first three octets of `subnet` with `host_octet`                                                             |
 | NetworkAttachmentDefinitions are created in every namespace | Object count grows with networks multiplied by namespaces, with no opt-in                                                                       |
 | The webhook handles CREATE only                             | Annotating an existing pod does nothing                                                                                                         |
-| `sec-*` interface names omit the VNI                        | Clusters sharing a six-character prefix collide on shared hosts. See [Edge Router](edge-router.md#multiple-clusters-on-one-edge-router)         |
 
 ## Related documentation
 
 - [GEM Networking](gem-networking.md)
-- [Edge Router](edge-router.md)
+- [Cluster Router](cluster-router.md)
 - [Admin Workstation](admin-workstation.md)

@@ -169,6 +169,7 @@
     - name: Test gem-tunnel.sh --print flag with multi-protocol port forwards
       ansible.builtin.command: >
         {{ playbook_dir }}/../../scripts/gem-tunnel.sh --print
+        --cluster gem-test-1
         --project-id test-project
         --zone us-central1-a
         --http 172.16.12.200:8080=18080
@@ -182,7 +183,7 @@
     - name: Verify gem-tunnel.sh --print output
       ansible.builtin.assert:
         that:
-          - "'gcloud compute ssh gem@gem-edge-router' in tunnel_print.stdout"
+          - "'gcloud compute ssh gem@gem-test-1-router' in tunnel_print.stdout"
           - "'--tunnel-through-iap' in tunnel_print.stdout"
           - "'127.0.0.1:18080:172.16.12.200:8080' in tunnel_print.stdout"
           - "'127.0.0.1:2222:172.16.12.10:22' in tunnel_print.stdout"

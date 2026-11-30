@@ -23,10 +23,6 @@ from gem_api.models.configsync import (
     RootSyncItem,
     RootSyncListResponse,
 )
-from gem_api.models.edge_router import (
-    EdgeRouterCreateRequest,
-    EdgeRouterDeleteRequest,
-)
 from gem_api.models.networks import (
     SecondaryNetworkItem,
     SecondaryNetworkListResponse,
@@ -76,8 +72,6 @@ __all__ = [
     "ClusterMetrics",
     "ClusterStatusResponse",
     "ContainerStatusItem",
-    "EdgeRouterCreateRequest",
-    "EdgeRouterDeleteRequest",
     "GenericActionResponse",
     "NodeStatusItem",
     "OperationAcceptedResponse",

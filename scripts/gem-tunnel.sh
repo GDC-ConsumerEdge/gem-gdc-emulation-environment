@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Open SSH tunnels to in-cluster services via the GEM Edge Router VM.
-# The edge router sits on both the GCP VPC and the VXLAN overlays, so it reaches MetalLB
-# LoadBalancer IPs and KubeVirt VM IPs.
+# Open SSH tunnels to in-cluster services via the cluster's GEM Router VM (<cluster>-router).
+# The cluster router sits on both the GCP VPC and the cluster's VXLAN overlays, so it reaches
+# MetalLB LoadBalancer IPs and KubeVirt VM IPs.
 # Kubernetes ClusterIPs are not yet supported
 
 set -euo pipefail
@@ -41,25 +41,26 @@ Forwarding flags:
            (default local port 9000+)
 
 Connection overrides:
+  --cluster <name>       GEM cluster name; targets <cluster>-router (default: $CLUSTER_NAME)
+  --router <name>        Explicit router VM name override (default: $GEM_ROUTER_NAME or <cluster>-router)
   --project-id <id>      GCP project ID (default: $PROJECT_ID or gcloud config get-value project)
-  --edge-router <name>   GEM Edge Router VM name (default: gem-edge-router)
   --zone <zone>          GCP Zone where VMs reside (default: $GEM_GCP_ZONE, $CLOUDSDK_COMPUTE_ZONE, or gcloud config get-value compute/zone)
   --user <name>          SSH user (default: gem)
   --print                Print the ssh command instead of running it
   -h, --help             Show this help
 
 Examples:
-  # Tunnel to GEM MetalLB VIP 10.200.145.50 which is listening on TCP port 7523
-  gem-tunnel.sh --http 10.200.145.50:7523
+  # Tunnel to GEM MetalLB VIP 10.200.145.50 on cluster gem-cluster-1
+  gem-tunnel.sh --cluster gem-cluster-1 --http 10.200.145.50:7523
 
-  # Print the gcloud command needed to tunnel to GEM MetalLB VIP 10.200.1.50
-  gem-tunnel.sh --http 10.200.145.50 --print
+  # Print the gcloud command using CLUSTER_NAME from the environment
+  CLUSTER_NAME=gem-cluster-1 gem-tunnel.sh --http 10.200.145.50 --print
 
   # Tunnel both RDP and VNC to two separate GEM MetalLB VIPs
-  gem-tunnel.sh --rdp 10.200.145.51 --vnc 10.200.145.52
+  gem-tunnel.sh --cluster gem-cluster-1 --rdp 10.200.145.51 --vnc 10.200.145.52
 
   # Tunnel to 10.200.145.50 on port 80, opening local port 8888
-  gem-tunnel.sh --http 10.200.145.50:80=8888
+  gem-tunnel.sh --cluster gem-cluster-1 --http 10.200.145.50:80=8888
 
 USAGE
 }
@@ -70,7 +71,8 @@ SSH_SPECS=()
 VNC_SPECS=()
 TUNNEL_SPECS=()
 PROJECT_ID="${PROJECT_ID:-}"
-EDGE_NAME="${GEM_EDGE_ROUTER_NAME:-gem-edge-router}"
+CLUSTER_NAME="${CLUSTER_NAME:-}"
+ROUTER_NAME="${GEM_ROUTER_NAME:-}"
 ZONE="${GEM_GCP_ZONE:-${CLOUDSDK_COMPUTE_ZONE:-}}"
 SSH_USER="gem"
 PRINT_ONLY=0
@@ -112,14 +114,19 @@ while [[ $# -gt 0 ]]; do
     TUNNEL_SPECS+=("$2")
     shift 2
     ;;
+  --cluster)
+    check_arg "$1" "$#" "${2:-}"
+    CLUSTER_NAME="$2"
+    shift 2
+    ;;
+  --router)
+    check_arg "$1" "$#" "${2:-}"
+    ROUTER_NAME="$2"
+    shift 2
+    ;;
   --project-id)
     check_arg "$1" "$#" "${2:-}"
     PROJECT_ID="$2"
-    shift 2
-    ;;
-  --edge-router)
-    check_arg "$1" "$#" "${2:-}"
-    EDGE_NAME="$2"
     shift 2
     ;;
   --zone)
@@ -171,9 +178,13 @@ if [[ -z "$PROJECT_ID" ]]; then
   exit 1
 fi
 
-if [[ -z "$EDGE_NAME" || "$EDGE_NAME" == "null" ]]; then
-  echo "🚫 ERROR: GEM Edge Router not found.
-   Ensure it has been deployed, or define with --edge-router" >&2
+if [[ -z "$ROUTER_NAME" && -n "$CLUSTER_NAME" ]]; then
+  ROUTER_NAME="${CLUSTER_NAME}-router"
+fi
+
+if [[ -z "$ROUTER_NAME" || "$ROUTER_NAME" == "null" ]]; then
+  echo "🚫 ERROR: GEM cluster router not specified.
+   Pass --cluster <cluster-name>, set CLUSTER_NAME, or pass --router <vm-name>" >&2
   exit 1
 fi
 
@@ -190,7 +201,7 @@ fi
 # ~/.ssh/google_compute_engine and pushes the matching pubkey to project metadata for
 # the requested target user.
 GCLOUD_ARGS=(
-  compute ssh "${SSH_USER}@${EDGE_NAME}"
+  compute ssh "${SSH_USER}@${ROUTER_NAME}"
   --zone="${ZONE}"
   --project="${PROJECT_ID}"
   --tunnel-through-iap

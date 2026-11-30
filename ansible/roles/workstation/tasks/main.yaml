@@ -179,7 +179,7 @@
   no_log: true
 
 # If the workstation VM was deleted and rebuilt, its boot disk has no id_rsa,
-# but existing cluster nodes and the edge router still authorize the original
+# but existing cluster nodes and cluster routers still authorize the original
 # key stored in Secret Manager. Restore that private key before running
 # openssh_keypair so openssh_keypair derives id_rsa.pub from the restored key
 # instead of minting a new keypair and clobbering Secret Manager.

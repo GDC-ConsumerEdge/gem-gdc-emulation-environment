@@ -53,16 +53,17 @@ from, while `/api/v1` is the stable path prefix for clients.
 ### Mock mode
 
 Set `GEM_MOCK_RUNNER=true` to explore the lifecycle endpoints or develop a
-client without provisioning GCP resources. In mock mode, cluster, workstation,
-and edge router builds and teardowns emit synthetic log lines instead of running
-`terraform` and `ansible-playbook`:
+client without provisioning GCP resources. In mock mode, cluster and workstation
+builds and teardowns emit synthetic log lines instead of running `terraform` and
+`ansible-playbook`:
 
 ```bash
+# Start the API with Terraform and Ansible execution replaced by mock logs
 GEM_MOCK_RUNNER=true uv run uvicorn gem_api.main:app --port 8080
 ```
 
 > [!CAUTION]
-> Mock mode only replaces the six infrastructure create and delete pipelines.
+> Mock mode only replaces the four infrastructure create and delete pipelines.
 > Cluster and project listings still call `gcloud`, and workload endpoints still
 > call `kubectl`. If your machine has a working kubeconfig, calling the pod or
 > VM write endpoints in mock mode will create, stop, or delete real resources on
@@ -189,22 +190,18 @@ curl -s -X POST localhost:8080/api/v1/clusters/delete \
 ```
 
 Teardown runs `ansible/cleanup.yaml` first to unregister the cluster from the
-fleet and remove overlay interfaces from the shared hosts, then runs
-`terraform destroy` to delete the cluster VMs and disks. Poll
-`/api/v1/operations/gem-cluster-1` to follow the teardown.
+fleet and remove its primary overlay interface from `gem-admin-ws`, then runs
+`terraform destroy` to delete the cluster nodes, `<cluster>-router`, and disks.
+Poll `/api/v1/operations/gem-cluster-1` to follow the teardown.
 
-### Build the admin workstation and edge router
+### Build the admin workstation
 
-The admin workstation and edge router expose the same `/create` and `/delete`
-pattern. Their request bodies are optional, and an empty `POST` uses your
-environment defaults:
+The admin workstation exposes the same `/create` and `/delete` pattern. Its
+request body is optional, and an empty `POST` uses your environment defaults:
 
 ```bash
 # Provision and configure the shared admin workstation (operation_id: gem-admin-ws)
 curl -s -X POST localhost:8080/api/v1/workstation/create
-
-# Provision and configure the shared edge router (operation_id: gem-edge-router)
-curl -s -X POST localhost:8080/api/v1/edge-router/create
 ```
 
 ## Inspecting clusters and workloads

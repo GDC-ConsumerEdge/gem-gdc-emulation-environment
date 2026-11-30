@@ -18,7 +18,6 @@ import pytest
 
 from gem_api.config import get_settings
 from gem_api.models.clusters import ClusterCreateRequest, ClusterDeleteRequest
-from gem_api.models.edge_router import EdgeRouterCreateRequest, EdgeRouterDeleteRequest
 from gem_api.models.operations import OperationStatus, OperationType
 from gem_api.models.workstation import (
     WorkstationCreateRequest,
@@ -95,33 +94,6 @@ async def test_runner_workstation_pipeline():
         WorkstationDeleteRequest(project_id="test-project-123"), "ws-del-op"
     )
     assert op_mgr.get_operation("ws-del-op").status == OperationStatus.SUCCEEDED
-
-
-async def test_runner_edge_router_pipeline():
-    op_mgr = get_operation_manager()
-    runner = get_process_runner()
-
-    # Create
-    await op_mgr.register_operation(
-        operation_id="er-op",
-        operation_type=OperationType.EDGE_ROUTER_CREATE,
-        target_resource="gem-edge-router",
-    )
-    await runner.run_edge_router_create(
-        EdgeRouterCreateRequest(project_id="test-project-123"), "er-op"
-    )
-    assert op_mgr.get_operation("er-op").status == OperationStatus.SUCCEEDED
-
-    # Delete
-    await op_mgr.register_operation(
-        operation_id="er-del-op",
-        operation_type=OperationType.EDGE_ROUTER_DELETE,
-        target_resource="gem-edge-router",
-    )
-    await runner.run_edge_router_delete(
-        EdgeRouterDeleteRequest(project_id="test-project-123"), "er-del-op"
-    )
-    assert op_mgr.get_operation("er-del-op").status == OperationStatus.SUCCEEDED
 
 
 async def test_runner_cluster_delete_command_generation(
@@ -274,10 +246,10 @@ async def test_runner_cluster_create_command_generation(
     )
 
 
-async def test_runner_workstation_and_edge_router_prefixes(
+async def test_runner_workstation_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Verify workstation and edge router use canonical state prefixes and pass vars."""
+    """Verify workstation uses canonical state prefix and passes vars."""
     runner = get_process_runner()
     monkeypatch.setattr(runner, "_is_mock_enabled", lambda: False)
 
@@ -303,16 +275,6 @@ async def test_runner_workstation_and_edge_router_prefixes(
         "-backend-config=prefix=admin-workstation/state" in executed_commands[0]["cmd"]
     )
     assert "-var=project_id=test-proj" in executed_commands[1]["cmd"]
-
-    # Edge router delete
-    executed_commands.clear()
-    await runner.run_edge_router_delete(
-        EdgeRouterDeleteRequest(project_id="test-proj", edge_router_name="gem-er"),
-        "er-del",
-    )
-    assert "-backend-config=prefix=edge-router/state" in executed_commands[0]["cmd"]
-    assert "-var=project_id=test-proj" in executed_commands[1]["cmd"]
-    assert "-var=edge_router_name=gem-er" in executed_commands[1]["cmd"]
 
 
 async def test_runner_cluster_create_maps_gdc_version_to_bmctl(

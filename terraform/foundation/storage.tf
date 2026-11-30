@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# GCS Bucket to sync vxlan network configurations between Admin Workstation and Edge Router
+# GCS Bucket to sync vxlan network configurations for the Admin Workstation
 resource "google_storage_bucket" "overlay_sync" {
   name                        = "gem-${var.project_id}-overlay-sync"
   location                    = var.region

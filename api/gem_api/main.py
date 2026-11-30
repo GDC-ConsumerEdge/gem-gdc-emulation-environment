@@ -27,7 +27,6 @@ from gem_api.config import get_settings
 from gem_api.routers import (
     cluster_operations_router,
     clusters_router,
-    edge_router_router,
     operations_router,
     projects_router,
     workstation_router,
@@ -81,7 +80,6 @@ app.add_middleware(
 for router in [
     clusters_router,
     workstation_router,
-    edge_router_router,
     operations_router,
     projects_router,
     cluster_operations_router,

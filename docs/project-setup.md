@@ -221,15 +221,6 @@ zone                  = "${GEM_GCP_ZONE}"
 region                = "${GEM_GCP_REGION}"
 EOF
 
-# Edge Router Var File
-cat <<EOF > "${REPO_ROOT}/terraform/edge-router/terraform.tfvars"
-project_id            = "${PROJECT_ID}"
-provisioning_sa_email = "${PROVISIONING_SA_EMAIL}"
-zone                  = "${GEM_GCP_ZONE}"
-region                = "${GEM_GCP_REGION}"
-tf_state_bucket       = "${TF_STATE_BUCKET}"
-EOF
-
 # Cluster Var File
 cat <<EOF > "${REPO_ROOT}/terraform/cluster/terraform.tfvars"
 project_id            = "${PROJECT_ID}"
@@ -257,7 +248,7 @@ Configure each Terraform module to use your GCS bucket for remote state
 management instead of local disk:
 
 ```bash
-for dir in foundation admin-workstation edge-router cluster cloudbuild; do
+for dir in foundation admin-workstation cluster cloudbuild; do
   cat <<EOF > "${REPO_ROOT}/terraform/${dir}/backend.tf"
 terraform {
   backend "gcs" {}
@@ -289,9 +280,9 @@ IP addresses.
 flowchart TD
     subgraph VPC["GCP VPC: gem-clusters-vpc / gem-clusters-subnet (10.10.0.0/24)"]
         WS["Admin Workstation VM<br>10.10.0.2/24"]
-        NODE["Cluster Nodes & Edge Router<br>10.10.0.x/24"]
+        NODE["Cluster Nodes and Cluster Routers (10.10.0.x/24)"]
     end
-    WS --> NAT["Cloud NAT Gateway<br>(Outbound Egress Only)"]
+    WS --> NAT["Cloud NAT Gateway (Outbound Egress Only)"]
     NODE --> NAT
     NAT --> INET["Public Internet"]
 ```
@@ -303,7 +294,7 @@ flowchart TD
 - **VPC network (`gem-clusters-vpc`)**: A custom-mode VPC with
   `auto_create_subnetworks = false` so only explicitly declared subnets exist.
 - **Subnetwork (`gem-clusters-subnet`)**: A regional `10.10.0.0/24` subnet in
-  `${GEM_GCP_REGION}` that hosts the Admin Workstation, the Edge Router, and all
+  `${GEM_GCP_REGION}` that hosts the Admin Workstation, cluster routers, and all
   cluster nodes.
 - **Cloud Router (`gem-clusters-vpc-router`) and Cloud NAT
   (`gem-clusters-vpc-nat`)**: Provide outbound internet access so private VMs
