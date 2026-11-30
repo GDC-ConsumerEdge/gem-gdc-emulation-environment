@@ -165,6 +165,33 @@ three Git stages:
 | `commit-msg` | `conventional-pre-commit`, which enforces [Conventional Commits](https://www.conventionalcommits.org/) so `release-please` can build the changelog                         |
 | `pre-push`   | The unit-test suites in `scripts/run-unit-tests.sh`                                                                                                                        |
 
+### Using Jujutsu (`jj fix`)
+
+If you use [Jujutsu](https://jj-vcs.github.io/jj/) (`jj`), the repository
+includes [`.jjconfig.toml`](.jjconfig.toml) and
+[`scripts/jj-fix-pre-commit.sh`](scripts/jj-fix-pre-commit.sh) so `jj fix` runs
+the formatting and auto-fixing hooks declared in
+[`.pre-commit-config.yaml`](.pre-commit-config.yaml) (`trailing-whitespace`,
+`end-of-file-fixer`, `yamlfmt`, `mdformat`, `terraform_fmt`, `ruff`,
+`ruff-format`, and `addlicense`).
+
+Jujutsu does not auto-load tracked repository config files for security reasons.
+Run `jj fix` with `--config-file`, or append `.jjconfig.toml` once to your local
+repository config:
+
+```bash
+# Run jj fix using the checked-in config without changing local jj settings
+jj --config-file .jjconfig.toml fix
+
+# Enable jj fix permanently for this clone
+cat .jjconfig.toml >> "$(jj config path --repo)"
+jj fix
+```
+
+Check-only linters (`tflint`, `terraform_validate`, `ansible-lint`,
+`golangci-lint`, `shellcheck`, and `gitleaks`) do not rewrite files, so run
+`pre-commit run --all-files` before opening a pull request.
+
 ### Initialize the Terraform modules
 
 The `terraform_validate` and `terraform_tflint` hooks need each module's
