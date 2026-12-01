@@ -37,23 +37,64 @@
     user: "{{ gem_user }}"
     state: present
     key: "{{ lookup('file', '/tmp/ws_id_rsa.pub') }}"
-- name: Configure vxlan kernel module to load at boot
+- name: Configure required kernel modules to load at boot
   ansible.builtin.copy:
     dest: /etc/modules-load.d/gem-router.conf
     content: |
       vxlan
+      tcp_bbr
     mode: "0644"
-- name: Load vxlan kernel module immediately
+- name: Load required kernel modules immediately
   community.general.modprobe:
-    name: vxlan
+    name: "{{ item }}"
     state: present
-- name: Allow IP forwarding globally
+  loop:
+    - vxlan
+    - tcp_bbr
+- name: Tune kernel networking parameters for cluster router
   ansible.posix.sysctl:
-    name: net.ipv4.ip_forward
-    value: "1"
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/99-gem-router.conf
     sysctl_set: true
     state: present
     reload: true
+  loop:
+    - name: net.ipv4.ip_forward
+      value: "1"
+    # Fair Queue packet scheduler, required by BBR for pacing
+    - name: net.core.default_qdisc
+      value: "fq"
+    # BBR handles WAN/IAP tunnel jitter and loss better than cubic
+    - name: net.ipv4.tcp_congestion_control
+      value: "bbr"
+    # Keep congestion window warm across idle gaps on long-lived SSH/RDP/VNC tunnels
+    - name: net.ipv4.tcp_slow_start_after_idle
+      value: "0"
+    # PLPMTUD fallback for dropped ICMP fragmentation errors over MTU-1410 VXLAN overlays
+    - name: net.ipv4.tcp_mtu_probing
+      value: "1"
+    # Max socket receive buffer (16 MB), sized for SSH + VXLAN bursts within e2-small's 2 GB RAM
+    - name: net.core.rmem_max
+      value: "16777216"
+    # Max socket send buffer (16 MB), sized for SSH + VXLAN bursts within e2-small's 2 GB RAM
+    - name: net.core.wmem_max
+      value: "16777216"
+    # TCP receive buffer min / default / max bytes
+    - name: net.ipv4.tcp_rmem
+      value: "4096 131072 16777216"
+    # TCP send buffer min / default / max bytes (raises 16 KB default to 64 KB)
+    - name: net.ipv4.tcp_wmem
+      value: "4096 65536 16777216"
+    # Max packets queued per CPU between NIC receive and kernel stack processing
+    - name: net.core.netdev_max_backlog
+      value: "4096"
+    # Loose reverse-path filtering to avoid dropping asymmetric traffic across VXLAN/VLAN interfaces
+    - name: net.ipv4.conf.all.rp_filter
+      value: "2"
+    # Apply loose reverse-path filtering to newly created overlay interfaces
+    - name: net.ipv4.conf.default.rp_filter
+      value: "2"
 - name: Configure GEM MOTD for cluster router
   ansible.builtin.include_role:
     name: motd
