@@ -54,3 +54,8 @@
     sysctl_set: true
     state: present
     reload: true
+- name: Configure GEM MOTD for cluster router
+  ansible.builtin.include_role:
+    name: motd
+  vars:
+    motd_variant: router

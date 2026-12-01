@@ -66,6 +66,8 @@
   hosts: cluster_router
   become: true
   any_errors_fatal: true
+  vars:
+    cluster_name: "{{ tf_cluster_name }}"
   roles:
     - cluster_router
 - name: Setup VXLAN on all GCE instances

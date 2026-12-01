@@ -91,6 +91,23 @@
           - iface: "vxlan0"
           - iface: "gdcenet0.123"
 
+    - name: Render admin workstation MOTD template
+      ansible.builtin.template:
+        src: "../roles/motd/templates/gem-motd.ans.j2"
+        dest: "/tmp/gem_component_tpl_test/gem-motd-admin.ans"
+        mode: "0644"
+      vars:
+        motd_variant: "admin"
+
+    - name: Render cluster router MOTD template
+      ansible.builtin.template:
+        src: "../roles/motd/templates/gem-motd.ans.j2"
+        dest: "/tmp/gem_component_tpl_test/gem-motd-router.ans"
+        mode: "0644"
+      vars:
+        motd_variant: "router"
+        vxlan_ip: "10.200.13.254"
+
     - name: Slurp rendered component templates
       ansible.builtin.slurp:
         src: "{{ item }}"
@@ -104,6 +121,8 @@
         - "/tmp/gem_component_tpl_test/runsc.toml"
         - "/tmp/gem_component_tpl_test/gdc-limitations.yaml"
         - "/tmp/gem_component_tpl_test/vxlan-tcpmss.service"
+        - "/tmp/gem_component_tpl_test/gem-motd-admin.ans"
+        - "/tmp/gem_component_tpl_test/gem-motd-router.ans"
 
     - name: Verify gem-network-operator.service template contents
       ansible.builtin.assert:
@@ -165,6 +184,17 @@
           - "'-o vxlan0 -j TCPMSS --clamp-mss-to-pmtu' in (component_tpls.results[7].content | b64decode)"
           - "'-o gdcenet0.123 -j TCPMSS --clamp-mss-to-pmtu' in (component_tpls.results[7].content | b64decode)"
         fail_msg: "vxlan-tcpmss.service.j2 rendering failed assertions!"
+
+    - name: Verify shared GEM MOTD template renders admin and router variants
+      ansible.builtin.assert:
+        that:
+          - "'▐▌▝▜▌▐▛▀▀▘▐▌  ▐▌    ▐▛▀▜▌▐▌  █▐▌  ▐▌  █  ▐▌ ▝▜▌' in (component_tpls.results[8].content | b64decode)"
+          - "'Cluster:' not in (component_tpls.results[8].content | b64decode)"
+          - "'▐▌▝▜▌▐▛▀▀▘▐▌  ▐▌   ▐▛▀▚▖▐▌ ▐▌▐▌ ▐▌  █  ▐▛▀▀▘▐▛▀▚▖' in (component_tpls.results[9].content | b64decode)"
+          - "'gem-test-1' in (component_tpls.results[9].content | b64decode)"
+          - "'10.200.13.254/24' in (component_tpls.results[9].content | b64decode)"
+          - "(component_tpls.results[9].content | b64decode).splitlines()[-1].startswith('       \e[38;2;147;212;255mCluster:')"
+        fail_msg: "gem-motd.ans.j2 rendering failed assertions!"
 
     - name: Test gem-tunnel.sh --print flag with multi-protocol port forwards
       ansible.builtin.command: >
