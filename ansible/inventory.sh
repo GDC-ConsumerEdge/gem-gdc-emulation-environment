@@ -97,7 +97,7 @@ ENV_GEM_GCP_ZONE="${GEM_GCP_ZONE:-}"
 GEM_WS_NAME=$(get_tf_output "admin-workstation" "workstation_name")
 GEM_WS_INTERNAL_IP=$(get_tf_output "admin-workstation" "workstation_ip")
 GCP_PROJECT=$(get_tf_output "admin-workstation" "project_id")
-GEM_GCP_ZONE=$(get_tf_output "admin-workstation" "zone")
+WS_ZONE=$(get_tf_output "admin-workstation" "zone")
 
 # Fallback if somehow missing
 if [ -z "$GCP_PROJECT" ]; then
@@ -105,16 +105,27 @@ if [ -z "$GCP_PROJECT" ]; then
 fi
 GCP_PROJECT_NUMBER=$(get_tf_output "foundation" "project_number")
 
-# If Terraform state did not have the zone, fallback to the environment variable.
-if [ -z "$GEM_GCP_ZONE" ]; then
-  GEM_GCP_ZONE="$ENV_GEM_GCP_ZONE"
+# If Terraform state did not have the workstation zone, fallback to the environment variable.
+if [ -z "$WS_ZONE" ]; then
+  WS_ZONE="$ENV_GEM_GCP_ZONE"
 fi
 
-if [[ ! "${GEM_GCP_ZONE:-}" =~ ^[a-z]+-[a-z0-9]+-[a-z]$ ]]; then
+if [[ ! "${WS_ZONE:-}" =~ ^[a-z]+-[a-z0-9]+-[a-z]$ ]]; then
   echo "🚫 ERROR: Invalid or missing GEM_GCP_ZONE. Please provide a valid GCP zone (e.g. 'us-east1-a')." >&2
   exit 1
 fi
+GEM_GCP_ZONE="$WS_ZONE"
 GEM_GCP_REGION="${GEM_GCP_ZONE%-*}"
+
+# Fetch Cluster zone (may differ from workstation zone within the same region)
+CLUSTER_ZONE=$(get_tf_output "cluster" "zone")
+if [ -z "$CLUSTER_ZONE" ]; then
+  CLUSTER_ZONE="$WS_ZONE"
+fi
+if [[ ! "${CLUSTER_ZONE:-}" =~ ^[a-z]+-[a-z0-9]+-[a-z]$ ]]; then
+  echo "🚫 ERROR: Invalid cluster zone '${CLUSTER_ZONE}' in Terraform state." >&2
+  exit 1
+fi
 
 # Fetch Cluster details (Optional)
 # shellcheck disable=SC2034
@@ -170,17 +181,27 @@ VXLAN_BASE="10.200.${OCTET3}"
 
 GCP_USER="${USER:-$(whoami)}"
 
+ssh_common_args_for_zone() {
+  local target_zone=$1
+  echo "-i ~/.ssh/google_compute_engine -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ControlMaster=auto -o ControlPersist=60m -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectionAttempts=100 -o ProxyCommand='gcloud compute start-iap-tunnel %h %p --listen-on-stdin --project=${GCP_PROJECT} --zone=${target_zone}'"
+}
+
+WS_SSH_COMMON_ARGS=$(ssh_common_args_for_zone "$WS_ZONE")
+# Used inside nested heredoc blocks below, which shellcheck does not trace.
+# shellcheck disable=SC2034
+CLUSTER_SSH_COMMON_ARGS=$(ssh_common_args_for_zone "$CLUSTER_ZONE")
+
 # Build JSON inventory
 cat <<EOF
 {
   "all": {
     "vars": {
-      "ansible_ssh_common_args": "-i ~/.ssh/google_compute_engine -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ControlMaster=auto -o ControlPersist=60m -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectionAttempts=100 -o ProxyCommand='gcloud compute start-iap-tunnel %h %p --listen-on-stdin --project=${GCP_PROJECT} --zone=${GEM_GCP_ZONE}'",
+      "ansible_ssh_common_args": "${WS_SSH_COMMON_ARGS}",
       "ansible_python_interpreter": "/usr/bin/python3",
       "ansible_user": "${GCP_USER}",
       "gcp_project_id": "${GCP_PROJECT}",
       "gcp_project_number": "${GCP_PROJECT_NUMBER}",
-      "gcp_zone": "${GEM_GCP_ZONE}",
+      "gcp_zone": "${WS_ZONE}",
       "gcp_region": "${GEM_GCP_REGION}",
       "tf_cluster_name": "${CLUSTER_NAME}",
 $(if [ -n "$BMCTL_VERSION" ]; then echo "      \"bmctl_version\": \"${BMCTL_VERSION}\","; fi)
@@ -209,6 +230,8 @@ $(if [ -n "$BMCTL_VERSION" ]; then echo "      \"bmctl_version\": \"${BMCTL_VERS
     "hostvars": {
       "gem_admin_ws": {
         "ansible_host": "${GEM_WS_NAME}",
+        "ansible_ssh_common_args": "${WS_SSH_COMMON_ARGS}",
+        "gcp_zone": "${WS_ZONE}",
         "internal_ip": "${GEM_WS_INTERNAL_IP}",
         "vxlan_ip": "${VXLAN_BASE}.100",
         "host_octet": 100
@@ -216,6 +239,8 @@ $(if [ -n "$BMCTL_VERSION" ]; then echo "      \"bmctl_version\": \"${BMCTL_VERS
 $(if [ -n "$CLUSTER_ROUTER_NAME" ]; then cat <<INNER_EOF
       , "cluster_router_host": {
         "ansible_host": "${CLUSTER_ROUTER_NAME}",
+        "ansible_ssh_common_args": "${CLUSTER_SSH_COMMON_ARGS}",
+        "gcp_zone": "${CLUSTER_ZONE}",
         "internal_ip": "${CLUSTER_ROUTER_IP}",
         "vxlan_ip": "${VXLAN_BASE}.254",
         "host_octet": 254
@@ -225,18 +250,24 @@ fi)
 $(if [ -n "$NODE1_NAME" ]; then cat <<INNER_EOF
       , "node1": {
         "ansible_host": "${NODE1_NAME}",
+        "ansible_ssh_common_args": "${CLUSTER_SSH_COMMON_ARGS}",
+        "gcp_zone": "${CLUSTER_ZONE}",
         "internal_ip": "${NODE1_INTERNAL_IP}",
         "vxlan_ip": "${VXLAN_BASE}.2",
         "host_octet": 2
       },
       "node2": {
         "ansible_host": "${NODE2_NAME}",
+        "ansible_ssh_common_args": "${CLUSTER_SSH_COMMON_ARGS}",
+        "gcp_zone": "${CLUSTER_ZONE}",
         "internal_ip": "${NODE2_INTERNAL_IP}",
         "vxlan_ip": "${VXLAN_BASE}.3",
         "host_octet": 3
       },
       "node3": {
         "ansible_host": "${NODE3_NAME}",
+        "ansible_ssh_common_args": "${CLUSTER_SSH_COMMON_ARGS}",
+        "gcp_zone": "${CLUSTER_ZONE}",
         "internal_ip": "${NODE3_INTERNAL_IP}",
         "vxlan_ip": "${VXLAN_BASE}.4",
         "host_octet": 4
