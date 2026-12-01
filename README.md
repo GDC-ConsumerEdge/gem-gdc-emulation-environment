@@ -56,25 +56,30 @@ infrastructure from ephemeral GEM workload clusters:
 
 #### Optional: Run the Toolchain in Docker
 
-If you prefer not to install `gcloud`, `terraform`, `ansible-playbook`, and `jq`
-locally, build the root [`Dockerfile`](Dockerfile) and mount your GEM checkout
-and host `~/.config/gcloud` directory into the container instead:
+If you prefer not to install `gcloud`, `terraform`, `ansible-playbook`, `jq`,
+and `uv` locally, build the root [`Dockerfile`](Dockerfile) and mount your GEM
+checkout and host `~/.config/gcloud` directory into the container instead:
 
 ```bash
 # Build the local toolbox image from the repository root
 docker build -t gem-toolbox .
 
 # Start an interactive shell with your repo and gcloud config mounted
+# Include -p 8080:8080 if you plan to run the GEM REST API inside the container
 docker run --rm -it \
+  -p 8080:8080 \
   -v "${PWD}:/gem" \
   -v "${HOME}/.config/gcloud:/root/.config/gcloud" \
   gem-toolbox
 ```
 
 Inside the container, `REPO_ROOT` is already set to `/gem`, and shell history
-persists across sessions in `gem_toolbox_bash_history`. If you have not
-authenticated with GCP on your host yet, run `gcloud auth login` and
-`gcloud auth application-default login` inside the container first.
+persists across sessions in `gem_toolbox_bash_history`. To run the GEM REST API
+from inside the container, bind to `0.0.0.0` so the published port is reachable
+from your host
+(`cd /gem/api && uv run uvicorn gem_api.main:app --host 0.0.0.0 --port 8080`).
+If you have not authenticated with GCP on your host yet, run `gcloud auth login`
+and `gcloud auth application-default login` inside the container first.
 
 ### Environment Setup
 

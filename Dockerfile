@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Lightweight local toolbox image for setting up a GEM environment and
-# provisioning GEM clusters without installing Terraform and Ansible locally.
+# Lightweight local toolbox image for setting up a GEM environment,
+# provisioning GEM clusters, and running the GEM REST API without installing
+# Terraform, Ansible, or uv locally.
 ARG CLOUD_SDK_VERSION=584.0.0
 FROM gcr.io/google.com/cloudsdktool/google-cloud-cli:${CLOUD_SDK_VERSION}-slim
 
@@ -23,7 +24,10 @@ ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    UV_LINK_MODE=copy
+
+COPY --from=ghcr.io/astral-sh/uv:0.8.3 /uv /uvx /usr/local/bin/
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -46,6 +50,7 @@ RUN ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
 RUN pip3 install --no-cache-dir \
         "ansible-core>=2.21,<2.22" \
     && ansible --version \
+    && uv --version \
     && ansible-galaxy collection install -p /usr/share/ansible/collections \
         ansible.posix \
         community.general \
