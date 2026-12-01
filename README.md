@@ -29,9 +29,9 @@ infrastructure from ephemeral GEM workload clusters:
 - **Admin Workstation (`terraform/admin-workstation`)**: A dedicated GCE
   instance (`gem-admin-ws`) used to build and manage the GEM workload clusters.
 - **GEM Clusters (`terraform/cluster`)**: A dedicated 3-node GDC-like
-  environment paired with its own `<cluster>-router` VM for overlay access and
-  SSH tunneling. Multiple isolated GEM clusters can be deployed in the same GCP
-  project.
+  environment paired with its own `${CLUSTER_NAME}-router` VM for remote network
+  connectivity to the GEM cluster. Multiple isolated GEM clusters can be
+  deployed within the same GCP project.
 
 ## Getting Started
 
@@ -54,14 +54,16 @@ infrastructure from ephemeral GEM workload clusters:
   to a machine used to provision a GEM environment. To get started, this can be
   your local workstation.
 
-#### Optional: Run the Toolchain in Docker
+#### Optional: GEM toolbox container
 
-If you prefer not to install `gcloud`, `terraform`, `ansible-playbook`, `jq`,
-and `uv` locally, build the root [`Dockerfile`](Dockerfile) and mount your GEM
-checkout and host `~/.config/gcloud` directory into the container instead:
+If you prefer not to install the required tooling locally (`gcloud`,
+`terraform`, `ansible`, etc), build the root [`Dockerfile`](Dockerfile) and
+mount your copy of the GEM repo and your host's gcloud config directory into
+this container instead. The GEM toolbox contains everything required to create,
+destroy, and manage GEM clusters:
 
 ```bash
-# Build the local toolbox image from the repository root
+# Build the local toolbox image (default `toolbox` target) from the repository root
 docker build -t gem-toolbox .
 
 # Start an interactive shell with your repo and gcloud config mounted
@@ -73,13 +75,17 @@ docker run --rm -it \
   gem-toolbox
 ```
 
-Inside the container, `REPO_ROOT` is already set to `/gem`, and shell history
-persists across sessions in `gem_toolbox_bash_history`. To run the GEM REST API
-from inside the container, bind to `0.0.0.0` so the published port is reachable
-from your host
+The same [`Dockerfile`](Dockerfile) also defines a `builder` target used by the
+[Cloud Build pipelines](docs/cloud-build.md) (`docker build --target=builder`).
+The default `toolbox` target layers interactive tooling on top of it, sets
+`REPO_ROOT` to `/gem`, and persists shell history across sessions in
+`gem_toolbox_bash_history`. To run the GEM REST API from inside the container,
+bind to `0.0.0.0` so the published port is reachable from your host
 (`cd /gem/api && uv run uvicorn gem_api.main:app --host 0.0.0.0 --port 8080`).
-If you have not authenticated with GCP on your host yet, run `gcloud auth login`
-and `gcloud auth application-default login` inside the container first.
+
+If you have not yet authenticated with GCP on your host machine, run
+`gcloud auth login` and `gcloud auth application-default login` from within the
+container before continuing.
 
 ### Environment Setup
 
@@ -167,20 +173,17 @@ ansible-playbook admin-workstation.yaml
 ### Provision and Deploy a GEM Cluster
 
 You can deploy as many isolated GEM clusters as your GCP quota allows by
-changing `CLUSTER_NAME`. Each cluster provisions three compute nodes and a
-dedicated `<cluster>-router` VM attached to the cluster's primary and secondary
-VXLAN overlays.
+changing `CLUSTER_NAME`. Both commands below handle the cluster's three compute
+nodes and its `${CLUSTER_NAME}-router` VM together.
 
-GEM provides emulation for multiple versions of GDC. This can be specified at
-build time through the `emulate_gdc_version` variable. If `emulate_gdc_version`
-is not specified, the most recent GDC version will be emulated. Available
-options are defined in
+GEM emulates multiple versions of GDC. Pass `emulate_gdc_version` at build time
+to pick a version; omitting it emulates the latest version listed in
 [`ansible/group_vars/all.yaml`](ansible/group_vars/all.yaml).
 
-The cluster build process takes approximately 30 minutes to complete.
+The cluster build takes roughly 30 minutes.
 
 ```bash
-# Provision the 3 Compute Engine nodes
+# Provision the three cluster nodes, their data disks, and ${CLUSTER_NAME}-router
 cd ${REPO_ROOT}/terraform/cluster
 
 terraform init -upgrade -reconfigure \
@@ -188,19 +191,19 @@ terraform init -upgrade -reconfigure \
   -backend-config="prefix=clusters/${CLUSTER_NAME}/state" \
   -backend-config="impersonate_service_account=${PROVISIONING_SA_EMAIL}"
 
-# Provision the GEM cluster nodes using the g2-small-64gb hardware variant (the default)
+# Provision the cluster nodes with the default g2-small-64gb variant and ${CLUSTER_NAME}-router
 terraform apply -var="cluster_name=${CLUSTER_NAME}"
 
-# Or, provision the GEM cluster nodes using the g1-medium hardware variant
+# Or override the node hardware variant (for example, g1-medium)
 terraform apply -var="cluster_name=${CLUSTER_NAME}" -var="hardware_variant=g1-medium"
 
 
 cd ${REPO_ROOT}/ansible
 
-# Build a GEM cluster, emulating the latest available version
+# Configure the nodes, ${CLUSTER_NAME}-router, VXLAN overlays, and deploy the latest GDC version
 ansible-playbook create-cluster.yaml
 
-# Or, build a GEM cluster emulating GDC version 1.12.1
+# Or deploy a specific GDC version
 ansible-playbook create-cluster.yaml --extra-vars "emulate_gdc_version=1.12.1"
 ```
 
@@ -250,7 +253,7 @@ at build time with the `-var="hardware_variant="` argument.
 
 Once the build has finished, you can reach the cluster from the admin
 workstation or from your local machine, and reach the Services running on it
-through `<cluster>-router`.
+through `${CLUSTER_NAME}-router`.
 
 ### Initial GEM Cluster Access
 
@@ -290,7 +293,7 @@ permitting other users to access the cluster.
 ### Access Services Running on A GEM Cluster
 
 Access to Kubernetes Services running within a GEM cluster goes through the
-cluster's `<cluster>-router` VM using long-lived SSH tunnels. Your local
+cluster's `${CLUSTER_NAME}-router` VM using long-lived SSH tunnels. Your local
 workstation opens the SSH tunnel with `gcloud compute ssh`, which handles
 authentication, instance lookup, and connectivity through the GCP
 [Identity-Aware Proxy](https://docs.cloud.google.com/iap/docs/concepts-overview).
@@ -301,7 +304,7 @@ Only connectivity to MetalLB VIPs (Kubernetes Services of `type: LoadBalancer`)
 and secondary-network addresses is supported.
 
 [`gem-tunnel.sh`](./scripts/gem-tunnel.sh) opens a tunnel through
-`<cluster>-router`, which forwards the traffic to MetalLB VIPs inside the
+`${CLUSTER_NAME}-router`, which forwards the traffic to MetalLB VIPs inside the
 cluster.
 
 To start, identify the Service you wish to connect to:
@@ -357,16 +360,17 @@ examples, or run `${REPO_ROOT}/scripts/gem-tunnel.sh --help`.
 
 ## Cleanup
 
-To safely delete a cluster, you must unregister it from GKE Hub before
-destroying the GCP infrastructure, otherwise you will leave orphaned fleet
-resources in your project.
+Unregister the cluster from GKE Hub before destroying its GCP infrastructure, or
+orphaned fleet resources remain in your project. Running `terraform destroy`
+removes the three cluster nodes, their data disks, and `${CLUSTER_NAME}-router`
+together:
 
 ```bash
-# Gracefully reset and unregister the cluster
+# Reset the cluster, unregister it from GKE Hub, and clean up gem-admin-ws overlays
 cd ${REPO_ROOT}/ansible
 ansible-playbook cleanup.yaml -e "cluster_name=${CLUSTER_NAME}"
 
-# Destroy the cluster VM infrastructure
+# Destroy the three cluster nodes, their data disks, and ${CLUSTER_NAME}-router
 cd ${REPO_ROOT}/terraform/cluster
 
 terraform init -upgrade -reconfigure \
@@ -383,7 +387,7 @@ terraform destroy -var="cluster_name=${CLUSTER_NAME}"
 | :----------------------------------------------- | :------------------------------------------------------------------------------------------ |
 | [Project Setup](docs/project-setup.md)           | Configuring a GCP project by hand, and what `project-setup.sh` automates                    |
 | [Admin Workstation](docs/admin-workstation.md)   | What runs on `gem-admin-ws`, how to connect, and the multi-version `bmctl` setup            |
-| [Cluster Router](docs/cluster-router.md)         | Per-cluster `<cluster>-router` VM, reaching Services, and `gem-tunnel.sh` reference         |
+| [Cluster Router](docs/cluster-router.md)         | Per-cluster `${CLUSTER_NAME}-router` VM, reaching Services, and `gem-tunnel.sh` reference   |
 | [GEM Networking](docs/gem-networking.md)         | GEM networking overview, the GCP VPC layout and VXLAN overlay                               |
 | [Secondary Networks](docs/secondary-networks.md) | Emulating GDC secondary networks, the Multi-Network Gateway API, and `gem-network-operator` |
 | [Storage](docs/storage.md)                       | TopoLVM, and the Gatekeeper mutations that emulate Robin SDS                                |
