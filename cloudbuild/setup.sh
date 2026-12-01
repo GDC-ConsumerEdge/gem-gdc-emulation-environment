@@ -102,7 +102,7 @@ gcloud builds submit \\
   --config=${REPO_ROOT}/cloudbuild/builder/cloudbuild.yaml \\
   --service-account=projects/${PROJECT_ID}/serviceAccounts/${BUILDER_SA_EMAIL} \\
   --substitutions=_AR_LOCATION=${AR_LOCATION} \\
-  ${REPO_ROOT}/cloudbuild/builder
+  ${REPO_ROOT}
 
 
 🚀 Submit a cluster build:

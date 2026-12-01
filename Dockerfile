@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Lightweight local toolbox image for setting up a GEM environment,
-# provisioning GEM clusters, and running the GEM REST API without installing
-# Terraform, Ansible, or uv locally.
+# Multi-stage tooling image for GEM:
+#   - `builder`: non-interactive image for the Cloud Build pipelines
+#     (cloudbuild/builder/cloudbuild.yaml).
+#   - `toolbox` (default): local interactive container with uv, tmux, and
+#     persistent shell history for provisioning clusters and running the REST API.
 ARG CLOUD_SDK_VERSION=584.0.0
-FROM gcr.io/google.com/cloudsdktool/google-cloud-cli:${CLOUD_SDK_VERSION}-slim
+FROM gcr.io/google.com/cloudsdktool/google-cloud-cli:${CLOUD_SDK_VERSION}-slim AS builder
 
 ARG TERRAFORM_VERSION=1.16.6
 ARG TARGETARCH
@@ -24,10 +26,7 @@ ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    UV_LINK_MODE=copy
-
-COPY --from=ghcr.io/astral-sh/uv:0.8.3 /uv /uvx /usr/local/bin/
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -47,29 +46,45 @@ RUN ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && rm /tmp/tf.zip \
     && terraform version
 
+# Install collections to /usr/share/ansible/collections rather than the default
+# ~/.ansible/collections (/root/.ansible/collections at build time), because
+# Cloud Build overrides HOME=/workspace at runtime.
 RUN pip3 install --no-cache-dir \
         "ansible-core>=2.21,<2.22" \
     && ansible --version \
-    && uv --version \
     && ansible-galaxy collection install -p /usr/share/ansible/collections \
         ansible.posix \
         community.general \
         community.crypto
 
-# Persist shell history across session
-RUN printf '\nshopt -s histappend\n' >> /root/.bashrc
+ENV ANSIBLE_HOST_KEY_CHECKING=False \
+    ANSIBLE_FORCE_COLOR=True
+
+WORKDIR /workspace
+
+###
+# Local interactive toolbox image (default build target).
+###
+FROM builder AS toolbox
+
+COPY --from=ghcr.io/astral-sh/uv:0.8.3 /uv /uvx /usr/local/bin/
+COPY ansible/roles/motd/templates/gem-logo.ans /etc/motd
+
+RUN uv --version
+
+# Persist shell history across sessions and print the GEM banner on interactive shells
+RUN printf '\nshopt -s histappend\ncat /etc/motd\n' >> /root/.bashrc
 
 # Set USER/LOGNAME to `gem` so gcloud compute ssh and ansible/inventory.sh
 # connect as `gem` rather than `root` on GCE instances.
-ENV REPO_ROOT=/gem \
+ENV UV_LINK_MODE=copy \
+    REPO_ROOT=/gem \
     HISTFILE=/gem/gem_toolbox_bash_history \
     HISTSIZE=10000 \
     HISTFILESIZE=20000 \
     PROMPT_COMMAND="history -a" \
     USER=gem \
-    LOGNAME=gem \
-    ANSIBLE_HOST_KEY_CHECKING=False \
-    ANSIBLE_FORCE_COLOR=True
+    LOGNAME=gem
 
 WORKDIR /gem
 

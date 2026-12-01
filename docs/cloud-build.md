@@ -5,10 +5,10 @@ locally, then holding a terminal open for the length of a cluster build. GEM
 ships two Cloud Build pipelines that do the same work in GCP instead, which
 makes builds repeatable and visible to everyone with access to your GCP project.
 
-| Pipeline         | Config                                        | Purpose                                   |
-| :--------------- | :-------------------------------------------- | :---------------------------------------- |
-| Cluster build    | `cloudbuild/cluster-build.cloudbuild.yaml`    | Provisions and configures one GEM cluster |
-| Cluster teardown | `cloudbuild/cluster-teardown.cloudbuild.yaml` | Resets and destroys one GEM cluster       |
+| Pipeline         | Config                                                                                          | Purpose                                   |
+| :--------------- | :---------------------------------------------------------------------------------------------- | :---------------------------------------- |
+| Cluster build    | [`cloudbuild/cluster-build.cloudbuild.yaml`](../cloudbuild/cluster-build.cloudbuild.yaml)       | Provisions and configures one GEM cluster |
+| Cluster teardown | [`cloudbuild/cluster-teardown.cloudbuild.yaml`](../cloudbuild/cluster-teardown.cloudbuild.yaml) | Resets and destroys one GEM cluster       |
 
 Both pipelines run the same Terraform modules and Ansible playbooks you would
 run yourself, but neither creates nor manages the shared infrastructure. The GCP
@@ -18,13 +18,17 @@ down as part of the cluster build and teardown pipelines.
 
 ## One-time setup
 
-You'll need `project-setup.sh` to have run successfully, the foundation and
-admin workstation deployed (see [Project Setup](project-setup.md) and
-[Admin Workstation](admin-workstation.md)), Terraform 1.16.6 or later and
-Ansible installed locally, and a `gcloud` login that can impersonate
-`${PROVISIONING_SA_EMAIL}`. The impersonation is managed through
-`project-setup.sh`, which grants your account
-`roles/iam.serviceAccountTokenCreator` on the provisioning service account.
+Before you set up Cloud Build, make sure you have run `project-setup.sh` and
+deployed the foundation and admin workstation (see
+[Project Setup](project-setup.md) and
+[Admin Workstation](admin-workstation.md)). You also need Terraform (see the
+version constraint in
+[`terraform/cloudbuild/main.tf`](../terraform/cloudbuild/main.tf)) and Ansible
+installed locally (or available through the
+[GEM toolbox container](../README.md#optional-gem-toolbox-container)), plus a
+`gcloud` login that can impersonate `${PROVISIONING_SA_EMAIL}`.
+`project-setup.sh` grants your account `roles/iam.serviceAccountTokenCreator` on
+the provisioning service account to enable that impersonation.
 
 > [!NOTE]
 > Submitting a build also requires `roles/iam.serviceAccountUser` on
@@ -35,53 +39,50 @@ Ansible installed locally, and a `gcloud` login that can impersonate
 
 ### 1. Apply the Cloud Build Terraform module
 
-[`cloudbuild/setup.sh`](../cloudbuild/setup.sh) manages a Terraform run to setup
-the required Cloud Build resources. It takes no flags, and reads three required
+[`cloudbuild/setup.sh`](../cloudbuild/setup.sh) manages a Terraform run to set
+up the required Cloud Build resources. It takes no flags and reads four required
 environment variables:
 
 ```bash
+# Required environment variables for cloudbuild/setup.sh
 export PROJECT_ID=your-gcp-project-id
 export TF_STATE_BUCKET=gem-${PROJECT_ID}-tfstate
 export PROVISIONING_SA_EMAIL=tf-provisioner@${PROJECT_ID}.iam.gserviceaccount.com
+export GEM_GCP_ZONE=us-central1-a
 
+# Apply terraform/cloudbuild
 cd ${REPO_ROOT}/cloudbuild
 ./setup.sh
 ```
 
 `REPO_ROOT` is optional and defaults to the repository the script is running
-from. The snippets throughout this page use it, so export it if you want to
-paste them from anywhere.
+from; the snippets throughout this page use it so you can paste them from
+anywhere. `GEM_AR_LOCATION` is also optional and defaults to the region derived
+from `GEM_GCP_ZONE` when unset.
 
 The script initializes the backend at prefix `cloudbuild/state`, applies
-[terraform/cloudbuild](../terraform/cloudbuild), then prints to your terminal
-what you need for the rest of setup.
+[`terraform/cloudbuild`](../terraform/cloudbuild), and prints the remaining
+setup commands to your terminal.
 
 The GEM Cloud Build Terraform module creates a `gem-cluster-builder` service
-account, an Artifact Registry repository and an empty Secret Manager secret. The
-builder account can't provision anything itself. It impersonates your
+account, an Artifact Registry repository, and an empty Secret Manager secret.
+The builder account can't provision anything itself. It impersonates your
 provisioning account to do that, and otherwise holds only what it needs to read
-and write Terraform state, push and pull the builder image, tunnel through IAP
-and run preflight lookups. Those roles are in
+and write Terraform state, push and pull the builder image, tunnel through IAP,
+and run preflight lookups. Those roles are declared in
 [`iam.tf`](../terraform/cloudbuild/iam.tf), except the grant that lets it read
 the SSH secret, which is in [`secrets.tf`](../terraform/cloudbuild/secrets.tf).
 
-> [!IMPORTANT]
-> `setup.sh` passes only `project_id` and `provisioning_sa_email` on the command
-> line. The module's `region`, `zone` and `ar_location` variables have no
-> defaults and are read from `terraform/cloudbuild/terraform.tfvars`, which
-> `project-setup.sh` generates. If that file is missing, `terraform apply`
-> prompts you for all three, and fails outright when there is no terminal to
-> prompt on. Re-run `project-setup.sh` first.
-
 ### 2. Publish the workstation SSH key
 
-The build pipelines reach the admin workstation over SSH, using a private key
+The build pipelines reach the admin workstation over SSH using a private key
 they read from Secret Manager at build time. The GEM Cloud Build module creates
 an empty secret, and the admin workstation Ansible role uploads a copy of its
 SSH private key into it. Ordering matters here, so apply the GEM Cloud Build
-module first, then re-run the admin workstation Ansible playbook.
+module first, then re-run the admin workstation Ansible playbook:
 
 ```bash
+# Upload the workstation SSH private key to Secret Manager
 cd ${REPO_ROOT}/ansible
 CLUSTER_NAME=none ansible-playbook admin-workstation.yaml
 ```
@@ -90,47 +91,51 @@ CLUSTER_NAME=none ansible-playbook admin-workstation.yaml
 variable to be set. The workstation playbook itself does not use it.
 
 `setup.sh` checks whether the secret has a version and prints an ACTION REQUIRED
-block naming this playbook when it does not. It is advisory: the script still
-exits successfully, so it is on you to notice.
+block naming this playbook when it does not. That check is advisory: the script
+still exits successfully, so watch the output.
 
 ### 3. Build the builder image
 
-Each pipeline step runs in a custom container image which bundles Terraform,
-Ansible and the Google Cloud CLI. You'll build this image once during setup, and
-again whenever the [Dockerfile](../cloudbuild/builder/Dockerfile) changes.
+Each pipeline step runs in a custom container image built from the `builder`
+target of the root [Dockerfile](../Dockerfile), which bundles the shared
+toolchain without the interactive extras in the local `toolbox` target. You'll
+build this image once during setup, and again whenever the root
+[Dockerfile](../Dockerfile) changes.
 
 ```bash
 # AR_LOCATION was printed by setup.sh in the previous step
 export AR_LOCATION=$(terraform -chdir=${REPO_ROOT}/terraform/cloudbuild \
   output -raw artifact_registry_location)
 
+# Build and publish the builder target from the repository root
 gcloud builds submit \
   --config=${REPO_ROOT}/cloudbuild/builder/cloudbuild.yaml \
   --substitutions=_AR_LOCATION=${AR_LOCATION} \
   --service-account=projects/${PROJECT_ID}/serviceAccounts/gem-cluster-builder@${PROJECT_ID}.iam.gserviceaccount.com \
-  ${REPO_ROOT}/cloudbuild/builder
+  ${REPO_ROOT}
 ```
 
 Unlike the cluster pipelines, `builder/cloudbuild.yaml` declares no service
 account of its own, so pass `--service-account` explicitly. Without it the build
 falls back to the project's default Cloud Build account, which does not hold the
-Artifact Registry grants this module creates. The build context must be
-`cloudbuild/builder`.
+Artifact Registry grants this module creates. The build context must be the
+repository root so Cloud Build can read the root `Dockerfile`, and
+`builder/cloudbuild.yaml` passes `--target=builder` for you.
 
-The image is tagged `latest` unless you set `_IMAGE_TAG` when building the build
-image. If you do change the image tag you will need to pass the same tag value
-as `_BUILDER_TAG` when submitting a cluster build, otherwise the build pipeline
+The image is tagged `latest` unless you set `_IMAGE_TAG` when building the
+builder image. If you change the image tag, pass the same tag value as
+`_BUILDER_TAG` when submitting a cluster build, otherwise the build pipeline
 won't find the image.
 
 ## Building a cluster
 
 Submit a cluster build with `gcloud builds submit`. `GEM_GCP_ZONE` comes from
-your [project setup](project-setup.md) environment; if it is unset the build
-fails in its `setup` step. `--async` is provided in the example below, so
-control is returned to your terminal after the build has been submitted
-successfully, without waiting for the operation in progress to complete:
+your [project setup](project-setup.md) environment; if it is unset, the build
+fails in its `setup` step. `--async` returns control to your terminal as soon as
+Cloud Build accepts the job, without waiting for the build to finish:
 
 ```bash
+# Submit an asynchronous cluster build
 gcloud builds submit \
   --config=${REPO_ROOT}/cloudbuild/cluster-build.cloudbuild.yaml \
   --substitutions=_CLUSTER_NAME=gem-cluster-1,_AR_LOCATION=${GEM_AR_LOCATION:-${GEM_GCP_ZONE%-*}},_GEM_GCP_ZONE=${GEM_GCP_ZONE} \
@@ -139,39 +144,39 @@ gcloud builds submit \
 ```
 
 > [!NOTE]
-> Because `*.tfvars` is not included with a build request, the pipelines pass
-> every Terraform input the module requires. Editing a `terraform.tfvars` file
-> has no effect on a Cloud Build run. You will need to define your cluster
-> parameters through Cloud Build substitutions as seen in the example above.
-> Anything you do not pass falls back to the module default rather than to your
-> local tfvars.
+> Because `.gcloudignore` excludes `*.tfvars` from build uploads, the pipelines
+> pass every Terraform input the module requires. Editing a local
+> `terraform.tfvars` file has no effect on a Cloud Build run. Configure cluster
+> parameters through Cloud Build substitutions instead; anything you omit falls
+> back to the module default rather than your local tfvars.
 
 ## Destroying a cluster
 
-A cluster teardown is similar, pointed at the other Cloud Build pipeline:
+Submit a teardown build with `cluster-teardown.cloudbuild.yaml`:
 
 ```bash
+# Unregister the cluster from GKE Hub and destroy its GCP resources
 gcloud builds submit \
   --config=${REPO_ROOT}/cloudbuild/cluster-teardown.cloudbuild.yaml \
   --substitutions=_CLUSTER_NAME=gem-cluster-1,_AR_LOCATION=${GEM_AR_LOCATION:-${GEM_GCP_ZONE%-*}},_GEM_GCP_ZONE=${GEM_GCP_ZONE} \
   ${REPO_ROOT}
 ```
 
-### Configuration options
+## Configuration options
 
 Substitutions are how you configure a build. These are the ones you're likely to
 set:
 
-| Substitution                                 | Default                      | Notes                                                                                                         |
-| :------------------------------------------- | :--------------------------- | :------------------------------------------------------------------------------------------------------------ |
-| `_CLUSTER_NAME`                              | `gem-cluster-1`              | Names the cluster, node VMs, and the fleet membership                                                         |
-| `_GEM_GCP_ZONE`                              | Required                     | For example, `us-central1-a`. The region is derived by dropping the last segment (`us-central1`).             |
-| `_AR_LOCATION`                               | Required                     | Artifact Registry location where your builder images reside. For example, `us-central1`                       |
-| `_EMULATE_GDC_VERSION`                       | Ansible default              | Which GDC version to emulate. If left empty, defaults to the latest available version                         |
-| `_HARDWARE_VARIANT`                          | `g2-small-64gb`              | Which GDC hardware configuration to emulate                                                                   |
-| `_DESTROY_ON_FAILURE`                        | `true`                       | Set to `false` to keep a failed cluster build around for inspection                                           |
-| `_SSH_SECRET_VERSION`                        | `latest`                     | Pin to a numeric version to roll back a rotated key                                                           |
-| `_TF_STATE_BUCKET`, `_PROVISIONING_SA_EMAIL` | Derived from `${PROJECT_ID}` | Resolved at runtime to `gem-${PROJECT_ID}-tfstate` and `tf-provisioner@${PROJECT_ID}.iam.gserviceaccount.com` |
+| Substitution                                 | Default                      | Notes                                                                                                             |
+| :------------------------------------------- | :--------------------------- | :---------------------------------------------------------------------------------------------------------------- |
+| `_CLUSTER_NAME`                              | `gem-cluster-1`              | Names the cluster, node VMs, router VM, and fleet membership.                                                     |
+| `_GEM_GCP_ZONE`                              | Required                     | Target GCP zone, for example `us-central1-a`. The region is derived by dropping the last segment (`us-central1`). |
+| `_AR_LOCATION`                               | Required                     | Artifact Registry location where your builder image resides, for example `us-central1`.                           |
+| `_EMULATE_GDC_VERSION`                       | Ansible default              | GDC version to emulate. When empty, defaults to the latest available version.                                     |
+| `_HARDWARE_VARIANT`                          | `g2-small-64gb`              | GDC hardware configuration to emulate (see [`hardware-variants.tf`](../terraform/cluster/hardware-variants.tf)).  |
+| `_DESTROY_ON_FAILURE`                        | `true`                       | Set to `false` to keep a failed cluster build around for inspection.                                              |
+| `_SSH_SECRET_VERSION`                        | `latest`                     | Pin to a numeric version to roll back a rotated key.                                                              |
+| `_TF_STATE_BUCKET`, `_PROVISIONING_SA_EMAIL` | Derived from `${PROJECT_ID}` | Resolved at runtime to `gem-${PROJECT_ID}-tfstate` and `tf-provisioner@${PROJECT_ID}.iam.gserviceaccount.com`.    |
 
 > [!NOTE]
 > Both the Terraform steps and `ansible/inventory.sh` read `TF_STATE_BUCKET`
@@ -180,17 +185,21 @@ set:
 > `_TF_STATE_BUCKET`, pass the same value on teardown and when running
 > `ansible/inventory.sh` manually.
 
-Teardown accepts the same substitutions, minus the three that only mean
-something when you're creating a cluster: `_HARDWARE_VARIANT`,
-`_EMULATE_GDC_VERSION` and `_DESTROY_ON_FAILURE`. The rest rarely need changing
-and are declared at the top of each config. One of them is worth knowing about:
-if you change the Artifact Registry repository away from `gem`, you have to pass
-`_AR_REPO` to both the builder image build and every cluster build.
+Teardown accepts the same substitutions, minus the three that only apply when
+creating a cluster: `_HARDWARE_VARIANT`, `_EMULATE_GDC_VERSION`, and
+`_DESTROY_ON_FAILURE`. The remaining substitutions rarely need changing and are
+declared at the top of
+[`cluster-build.cloudbuild.yaml`](../cloudbuild/cluster-build.cloudbuild.yaml)
+and
+[`cluster-teardown.cloudbuild.yaml`](../cloudbuild/cluster-teardown.cloudbuild.yaml).
+If you change the Artifact Registry repository away from `gem`, pass `_AR_REPO`
+to both the builder image build and every cluster build.
 
-### Monitoring a build
+## Monitoring a build
 
-`gcloud builds submit` streams output to your terminal. If you detached, or want
-to catch up on an earlier run:
+`gcloud builds submit` streams output to your terminal unless you pass
+`--async`. If you detached, or want to catch up on an earlier run, use
+`gcloud builds`:
 
 ```bash
 # Follow a build already in progress
@@ -200,27 +209,26 @@ gcloud builds log <BUILD_ID> --stream
 gcloud builds list --filter="tags='gem-cluster-build' AND tags='gem-cluster-1'"
 ```
 
-Every build is tagged `gem-cluster-build` or `gem-cluster-delete`, along with
-the cluster name and the emulated GDC version. Builds also carry a branch tag,
-but only when they come from a trigger. The `gcloud builds submit` workflow
-above leaves it empty.
+Every build is tagged `gem-cluster-build` or `gem-cluster-delete` along with the
+cluster name, and cluster builds also carry the emulated GDC version tag. Builds
+carry a branch tag only when they come from a trigger; the
+`gcloud builds submit` workflow above leaves it empty.
 
 ## How a build runs
 
-Steps run sequentially, and a build is expected to take somewhere around 30
-minutes to complete.
+Steps run sequentially, and a cluster build takes roughly 30 minutes.
 
-| Step                     | What it does                                                                                     |
-| :----------------------- | :----------------------------------------------------------------------------------------------- |
-| `setup`                  | Validates the zone, derives defaults, sets up the build environment                              |
-| `preflight`              | Validates cluster name length, and ensures that a cluster with this name does not already exist  |
-| `terraform-apply`        | Provisions the node VMs                                                                          |
-| `ansible-create-cluster` | Runs `create-cluster.yaml`, which orchestrates a `bmctl create cluster` on the admin workstation |
-| `teardown-on-failure`    | Destroys the cluster if an earlier stage failed and `_DESTROY_ON_FAILURE` is `true`              |
-| `status`                 | Fails the build if any stage recorded a failure                                                  |
+| Step                     | What it does                                                                                                                                    |
+| :----------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setup`                  | Validates inputs, derives defaults, and stages the SSH key in `/workspace`.                                                                     |
+| `preflight`              | Validates cluster name length, verifies the Secret Manager SSH key matches `gem-admin-ws`, and checks for conflicting VMs or fleet memberships. |
+| `terraform-apply`        | Provisions the three node VMs and `<cluster>-router`.                                                                                           |
+| `ansible-create-cluster` | Runs `create-cluster.yaml`, which orchestrates `bmctl create cluster` on the admin workstation.                                                 |
+| `teardown-on-failure`    | Destroys the cluster if an earlier stage failed and `_DESTROY_ON_FAILURE` is `true`.                                                            |
+| `status`                 | Fails the build if any stage recorded a failure.                                                                                                |
 
 Teardown reverses the order, running `ansible-cleanup` before
-`terraform-destroy`. It has no preflight, no conditional teardown and no status
+`terraform-destroy`. It has no preflight, no conditional teardown, and no status
 step.
 
 The provisioning steps do not fail the build directly. They are marked
@@ -228,22 +236,24 @@ The provisioning steps do not fail the build directly. They are marked
 `/workspace/state/failed-stage`. Later steps read that file, which is how
 `teardown-on-failure` knows to clean up and how `status` decides the build's
 exit code. This is what lets a failed build still run its own teardown, and it
-is why build logs talk about a `failed-stage` rather than a step exiting
-non-zero.
+is why build logs report a `failed-stage` rather than a step exiting non-zero.
 
-A cluster build times out at 5400 seconds, with the `ansible-create-cluster`
-step separately capped at 3600. Teardown times out at 1800. A build killed by a
-timeout never reaches `teardown-on-failure`, so nothing is cleaned up for you.
+A cluster build times out at 5400 seconds, with `ansible-create-cluster`
+separately capped at 3600 seconds. Teardown times out at 1800 seconds. A build
+killed by a timeout never reaches `teardown-on-failure`, so nothing is cleaned
+up for you.
 
 ### Preflight checks
 
-[`preflight.sh`](../cloudbuild/steps/preflight.sh) attempts to catch the most
-common errors before a build starts, and will prevent a build from starting for
-the following reasons:
+[`preflight.sh`](../cloudbuild/steps/preflight.sh) catches common errors before
+provisioning starts, and aborts the build for any of the following reasons:
 
-- `len(cluster_name) + len(zone) + len(project_id) + 15 > 63`, which would push
-  node FQDNs past the Kubernetes 63-character label limit.
-- Any of `<cluster>-1`, `<cluster>-2` or `<cluster>-3` already exists as a VM.
+- The node FQDN exceeds the Kubernetes 63-character label limit
+  (`len(cluster_name) + len(zone) + len(project_id) + 15 > 63`).
+- The SSH private key in Secret Manager cannot be parsed, `gem-admin-ws` has no
+  `workstation_pubkey` metadata, or the two keys do not match.
+- Any of `<cluster>-1`, `<cluster>-2`, `<cluster>-3`, or `<cluster>-router`
+  already exists as a VM.
 - A fleet membership named `<cluster>` already exists.
 
 > [!NOTE]
@@ -254,31 +264,34 @@ the following reasons:
 
 ## Failure modes
 
-| Symptom                                   | Cause                                                                   | Resolution                                                                                                                            |
-| :---------------------------------------- | :---------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------ |
-| Fails at `setup` with a validation error  | `_CLUSTER_NAME`, `_GEM_GCP_ZONE`, or `_AR_LOCATION` empty or malformed  | Pass valid `_CLUSTER_NAME`, `_GEM_GCP_ZONE`, and `_AR_LOCATION` substitutions                                                         |
-| Fails pulling the step image              | `_AR_LOCATION` mismatched, `_BUILDER_TAG` mismatched, or no image       | Check the Artifact Registry location and rebuild the image                                                                            |
-| Fails before `setup` on secret resolution | The SSH secret has no versions                                          | Re-run `admin-workstation.yaml`                                                                                                       |
-| Preflight rejects the build               | Leftover VMs, leftover fleet membership, or a long cluster name         | Run the printed cleanup commands, or shorten the cluster name                                                                         |
-| `failed-stage=tf-init`                    | Backend permissions, a bad state bucket, or a provider download failure | Check the bucket name and the impersonation grant                                                                                     |
-| `failed-stage=tf-apply`                   | Quota, permissions, a Terraform error, or a held state lock             | Read the build log. Teardown runs unless `_DESTROY_ON_FAILURE=false`. `terraform force-unlock` if a previous run was killed mid-apply |
-| `failed-stage=ansible-create-cluster`     | A `bmctl` or configuration failure                                      | Read the build log, then the `bmctl` log on the workstation                                                                           |
-| Build hits its timeout                    | A slow or wedged cluster creation                                       | Clean up manually, as described below                                                                                                 |
+| Symptom                                               | Cause                                                                                               | Resolution                                                                                                                                |
+| :---------------------------------------------------- | :-------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
+| Fails at `setup` with a validation error              | `_CLUSTER_NAME`, `_GEM_GCP_ZONE`, or `_AR_LOCATION` is empty or malformed                           | Pass valid `_CLUSTER_NAME`, `_GEM_GCP_ZONE`, and `_AR_LOCATION` substitutions                                                             |
+| Fails pulling the step image                          | `_AR_LOCATION` or `_BUILDER_TAG` is mismatched, or the builder image has not been built             | Check the Artifact Registry location and rebuild the builder image                                                                        |
+| Fails before `setup` on secret resolution             | The SSH secret has no versions                                                                      | Re-run `admin-workstation.yaml`                                                                                                           |
+| Preflight rejects the build (key mismatch)            | The Secret Manager SSH key does not match `gem-admin-ws` `workstation_pubkey` metadata              | Re-run `admin-workstation.yaml` to resynchronize Secret Manager with `gem-admin-ws`                                                       |
+| Preflight rejects the build (conflict or name length) | Leftover VMs, leftover fleet membership, or a cluster name that exceeds the 63-character FQDN limit | Run the printed cleanup commands, or shorten the cluster name                                                                             |
+| `failed-stage=tf-init`                                | Backend permissions, a bad state bucket, or a provider download failure                             | Check the bucket name and the impersonation grant                                                                                         |
+| `failed-stage=tf-apply`                               | Quota, permissions, a Terraform error, or a held state lock                                         | Read the build log. Teardown runs unless `_DESTROY_ON_FAILURE=false`. Run `terraform force-unlock` if a previous run was killed mid-apply |
+| `failed-stage=ansible-create-cluster`                 | A `bmctl` or configuration failure                                                                  | Read the build log, then check the `bmctl` log on the workstation                                                                         |
+| Build hits its timeout                                | A slow or wedged cluster creation                                                                   | Clean up manually, as described below                                                                                                     |
 
-After any build failure that was not automatically cleaned up, it's worth
-checking what cluster artifacts persist:
+After a failed build that was not cleaned up automatically, check what cluster
+artifacts remain:
 
 ```bash
+# Check for leftover cluster VMs, fleet memberships, state files, and overlay sync files
 gcloud compute instances list --filter="name~'^${CLUSTER_NAME}-'"
 gcloud container fleet memberships list --filter="name~'${CLUSTER_NAME}'"
 gcloud storage ls gs://${TF_STATE_BUCKET}/clusters/${CLUSTER_NAME}/state/
 gcloud storage ls gs://gem-${PROJECT_ID}-overlay-sync/
 ```
 
-Submitting a cluster teardown build is the most reliable way to clean up
-orphaned resources. If the teardown also fails, run the equivalent by hand:
+Submit a cluster teardown build to clean up orphaned resources. If the teardown
+also fails, run the equivalent steps by hand:
 
 ```bash
+# Reset the cluster and unregister it from GKE Hub
 cd ${REPO_ROOT}
 CLUSTER_NAME=${CLUSTER_NAME} ansible-playbook ansible/cleanup.yaml \
   -e cluster_name=${CLUSTER_NAME}
@@ -289,6 +302,7 @@ terraform -chdir=terraform/cluster init -upgrade -reconfigure \
   -backend-config="prefix=clusters/${CLUSTER_NAME}/state" \
   -backend-config="impersonate_service_account=${PROVISIONING_SA_EMAIL}"
 
+# Destroy the cluster VMs, data disks, and router VM
 terraform -chdir=terraform/cluster destroy -var=cluster_name=${CLUSTER_NAME}
 ```
 
@@ -303,13 +317,14 @@ on it accordingly, and be equally careful about who can submit builds as
 
 ## Concurrency with the REST API
 
-Cloud Build cluster builds and the [GEM REST API](gem-api.md) both utilize the
-same Terraform state, so running both against the same cluster puts them in
+Cloud Build cluster builds and the [GEM REST API](gem-api.md) both use the same
+Terraform state, so running both against the same cluster puts them in
 contention for a single state lock. You can use either the REST API or the Cloud
 Build pipelines, but not simultaneously.
 
 ## Related documentation
 
-- [Project Setup](project-setup.md) for `project-setup.sh` and `GEM_AR_LOCATION`
-- [Admin Workstation](admin-workstation.md) for the SSH key handshake
-- [GEM REST API](gem-api.md) for the alternative orchestration path
+- [Project Setup](project-setup.md) covers `project-setup.sh` and
+  `GEM_AR_LOCATION`.
+- [Admin Workstation](admin-workstation.md) covers the SSH key handshake.
+- [GEM REST API](gem-api.md) covers the alternative orchestration path.
